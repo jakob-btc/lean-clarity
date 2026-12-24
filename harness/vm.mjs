@@ -67,6 +67,7 @@ export async function record(mode, seed, targets = {}) {
       throw e;
     }
   }
+  const unclear = new Set(); // tokens of several contracts that simnet shows as one
   function observe() {
     const vars = {};
     for (const c of watched) {
@@ -76,11 +77,13 @@ export async function record(mode, seed, targets = {}) {
     }
     const ft = {};
     for (const [asset, m] of sim.getAssetsMap()) {
-      // simnet abbreviates both the deployer's and sBTC's address
-      const full = asset.startsWith(".sbtc-token.") ? SBTC + asset : asset.startsWith(".") ? dep + asset : asset;
-      const [address, name, token] = full.split(".");
-      if (!watched.includes(`${address}.${name}`)) continue;
-      if (interfaceOf(`${address}.${name}`).non_fungible_tokens.some((t) => t.name === token)) continue;
+      // simnet leaves out the address: its own sBTC, and any contract of that name, are `.sbtc-token`
+      const [at, name, token] = asset.split("."), those = at ? [`${at}.${name}`] : watched.filter((c) => c.endsWith(`.${name}`));
+      if (!at && name === "sbtc-token" && !those.includes(`${SBTC}.${name}`)) those.push(`${SBTC}.${name}`);
+      if (those.length > 1) { unclear.add(asset); continue; }
+      const [c] = those, full = `${c}.${token}`;
+      if (!watched.includes(c)) continue;
+      if (interfaceOf(c).non_fungible_tokens.some((t) => t.name === token)) continue;
       ft[full] = Object.fromEntries([...m].map(([k, v]) => [k, String(v)]));
     }
     const maps = keys().map(([c, m, k]) => [c, m, show(k), entry(c, m, k)]);
@@ -134,5 +137,5 @@ export async function record(mode, seed, targets = {}) {
     for (const c of calls) { const k = `${c.fn} ${c.result.startsWith("abort") ? "abort" : c.result.startsWith("(ok") ? "ok" : c.result.replace(/^\(err (.*)\)$/s, "err $1")}`; tally[k] = (tally[k] ?? 0) + 1; }
     log("SUMMARY " + JSON.stringify({ mode, seed, calls: calls.length, tally }));
   }
-  return { sim, dep, users, id, show, trace, rand, pick, upTo, clock, observe, observeMaps, observeTokens, observeChain, deploy, call, enterEpoch, save };
+  return { unclear, sim, dep, users, id, show, trace, rand, pick, upTo, clock, observe, observeMaps, observeTokens, observeChain, deploy, call, enterEpoch, save };
 }

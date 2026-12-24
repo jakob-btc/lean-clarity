@@ -14,6 +14,9 @@ fs.rmSync(dir, { recursive: true, force: true });
 fs.mkdirSync(dir, { recursive: true });
 const log = console.log, CALLS = 60, BOOT = "ST000000000000000000002AMW42H";
 
+// Why the VM stops a call where the model has no answer or goes on, as docs/model.md says. Any other new error is a fault.
+const UNMODELLED = { DefunctPoxContract: "it uses a stacking contract that the network has retired", IncorrectArgumentCount: "it passes a contract the wrong number of arguments" };
+
 // The simulator is a test network, so every address becomes the one of the same key there.
 const TEST = { 22: 26, 20: 21 };
 const local = (s) => s.replace(/\bS[PM][0-9A-Z]{27,41}\b/g, (a) => { try { const [v, h] = c32.c32addressDecode(a); return c32.c32address(TEST[v], h); } catch { return a; } });
@@ -127,18 +130,19 @@ for (const target of targets) {
     const [c, f] = again?.of ?? (i < own.length ? own[i] : others.length && chance(0.35) ? pick(others) : pick(own));
     if (chance(0.1)) sim.mineEmptyBlocks(1 + int(asks ? 5 : 200));
     const sender = again && chance(0.8) ? again.sender : pick(chance(0.45) ? [here(c).split(".")[0]] : chance(0.2) ? owners : users);
-    let args; try { args = f.args.map((a, k) => (again && chance(0.6) ? again.args[k] : value(a.type))); } catch (e) { skip(`a single call: ${plain(e)}`, target.id); continue; }
+    const args = f.args.map((a, k) => (again && chance(0.6) ? again.args[k] : value(a.type)));
     try {
       const result = r.call(here(c), f.name, args, sender, f.access === "read_only");
       const end = (f.access === "public" ? "" : "read-only ") + (result.startsWith("abort") ? result : result.startsWith("(err") ? "err" : "ok");
       ends[end] = (ends[end] ?? 0) + 1;
       if (end === "ok") worked.push({ of: [c, f], sender, args });
     } catch (e) {
-      // the VM's reasons to stop that aren't about what the contract does
-      const why = plain(e).match(/DefunctPoxContract|IncorrectArgumentCount|Cost\w+|MaxStackDepth\w*/)?.[0] ?? plain(e);
-      skip(`a single call: ${{ DefunctPoxContract: "it uses a stacking contract that the network has retired", IncorrectArgumentCount: "it passes a contract the wrong number of arguments" }[why] ?? why}`, `${c.id} ${f.name}`);
+      const why = Object.keys(UNMODELLED).find((k) => String(e?.message ?? e).includes(k));
+      if (!why) throw e;
+      skip(`a single call: ${UNMODELLED[why]}`, `${c.id} ${f.name}`);
     }
   }
+  for (const t of r.unclear) skip("the balances of one token: the simulator shows it as one with another contract's", `${target.id} ${t}`);
   programs.push(trace);
 }
 fs.writeFileSync(out, JSON.stringify({ mode: "real", programs }));

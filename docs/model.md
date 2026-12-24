@@ -70,7 +70,9 @@ difference either. The other 143 were left out:
 | 16 | Their deployment fails on the simulator |
 
 About a third of the calls to public functions succeed. Most others end in an error of the contract's own, so this says less about code
-that is hard to reach. Map entries are compared only through what functions return. The contracts run at testnet addresses, since the
+that is hard to reach. Map entries and NFT owners are compared only through what functions return, and so are the balances of one token
+(sBTC) for 27 contracts, where the simulator shows two contracts' tokens as one. Another 49 calls were left out: 42 use a
+stacking contract that the network has retired, and 7 pass a contract the wrong number of arguments. The contracts run at testnet addresses, since the
 simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
 
 ## Known differences from the VM
@@ -78,6 +80,7 @@ simulator is a testnet, and the network's own contracts for names and stacking s
 *The model goes on where the VM aborts. A proof about every run still holds, but the model can show a success that the VM refuses:*
 
 - A function that runs again while it is still running, through another contract. (A direct call to itself through a trait does abort.)
+- Functions of a stacking contract that the network has retired, such as `pox-3`, unless they are read-only. The VM aborts.
 - Cost and call-stack limits. The model only has a call depth.
 - `contract-of` a contract that doesn't exist.
 - A call through a trait that returns a contract, if one side says that it is of a trait and the other that it's of another one or a

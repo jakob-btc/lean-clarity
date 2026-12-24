@@ -12,6 +12,7 @@ scripts/node.sh node harness/corpus.mjs trees $out.trace > $out.log 2>&1 || { ta
 tail -1 $out.log
 replay $out.trace > $out.lean
 node harness/corpus.mjs report $out.lean
+# `calls` at the end judges what the replays print
 record "$real" < <(for i in $(seq 0 $((parts - 1))); do echo "$i harness/real.mjs $seed $i $parts"; done)
 scripts/lean.sh bash -c 'ls "$1"/*.json | xargs -P 6 -I{} sh -c ".lake/build/bin/replay {} > {}.txt 2>&1 || true"' _ "$real"
 node harness/corpus.mjs calls "$real"
