@@ -27,14 +27,22 @@ lake exe clarity check Clarinet.toml
 
 | Line | Says | How sure |
 | --- | --- | --- |
-| `who` | who can call it with success | A limit that it names has a proof, `callN_onlyFor`. That "anyone" can call isn't proven |
+| `who` | who can call it with success | A limit that it names, or "nobody", has a proof, `callN_onlyFor`. That "anyone" can call isn't proven |
 | `changes` | everything it could change, for any caller and arguments | Proven by `callN_changesOnly`, unless there is a line `unsure` |
 | `moves`, `mints` | whose tokens and STX it could move, other than the caller's own, and which tokens it could create | Read from the source and tested, not proven |
-| `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | The same |
+| `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do | Read from the source, not proven |
+| `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | Read from the source, not proven |
 
-At the end it lists the places to look first: functions that move money, mint or choose a setting, and for which it found no limit on who
-can call them. **These aren't bugs.** Anyone may withdraw their own money. The list says where a missing check would hurt. It also lists the
-functions that check permissions, such as `check-is-owner`: what they accept is for you to read.
+At the end it lists the places to look first: functions that move money, mint, choose a setting or act for the caller's contract, and for
+which it found no limit on who can call them. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw
+their own money. The list says where a missing check would hurt.
+
+It can also miss a place:
+
+- A line such as `only if check-is-owner accepts tx-sender` says nothing until you have read that check. These checks are listed at the end.
+- If a function compares the caller with the address that pays, as the standard `transfer` does, it isn't listed. Whether the comparison
+  is enforced isn't checked.
+- A token that the caller names can be a hostile contract. Called with `as-contract`, it can take anything that the contract has.
 
 The command uses the contracts that `clarinet` has downloaded for the project, in `.cache/requirements`. `--json` prints the answers for
 other tools, and `--lean` prints the start of a proof file. From a clone of this repository, `scripts/lean.sh lake exe clarity check …`

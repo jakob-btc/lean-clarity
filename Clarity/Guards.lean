@@ -149,6 +149,7 @@ def Expr.isPlainKey (self : Principal) (N : Names) : Expr → Bool
     | some n => decide (.field self n f ∈ G.keys)
     | none => false
   | .lit (.principal p) => decide (.address p ∈ G.keys)
+  | .asSelf (.op .txSender []) | .op .currentContract [] => decide (.address self ∈ G.keys)
   | _ => false
 
 /-- A key, perhaps through a name, or a function that does nothing but return it. -/
@@ -635,6 +636,10 @@ theorem plainKey_eval {h : Handler} (hG : ∀ k ∈ G.keys, ∀ x, X x → ¬ k.
         case none => exact ⟨fun ⟨_, _, e⟩ => (by cases e), rfl⟩
       · trivial
     · exact absurd he Bool.false_ne_true
+  · have := hG _ (of_decide_eq_true he)
+    exact ⟨fun ⟨x, hx, e⟩ => this x hx (by cases e; rfl), rfl⟩
+  · have := hG _ (of_decide_eq_true he)
+    exact ⟨fun ⟨x, hx, e⟩ => this x hx (by cases e; rfl), rfl⟩
   · have := hG _ (of_decide_eq_true he)
     exact ⟨fun ⟨x, hx, e⟩ => this x hx (by cases e; rfl), rfl⟩
   · exact absurd he Bool.false_ne_true

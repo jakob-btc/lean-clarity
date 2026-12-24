@@ -66,7 +66,7 @@ def Abs.isCaller (a : Abs) : Bool := a.val.isNone && (a.who || a.from_ = [.calle
 
 /-- Whose tokens move. -/
 inductive Payer where
-  /-- A contract, the one that the report is about or one that it calls. -/
+  /-- A fixed address: the contract that the report is about, one that it calls, or any other. -/
   | contract (p : Principal)
   /-- An address that comes from here. If it is an argument, the caller may be able to name the contract. -/
   | from_ (l : List Origin)
@@ -86,9 +86,11 @@ deriving DecidableEq, Repr
 structure Facts where
   pays : List (Payer × Asset) := []
   mints : List Cell := []
+  acts : List (Principal × Option Principal × String) := []
   sets : List Cell := []
-  /-- Maps in which it makes an entry about the caller. -/
+  /-- Maps in which it makes an entry about the caller, and those in which it makes one for an argument. -/
   joins : List Cell := []
+  admits : List Cell := []
   /-- What the caller is compared with, or looked up in. -/
   asks : List Origin := []
   keys : List Key := []
@@ -122,11 +124,12 @@ def pay (h : Here) (payer : Abs) (a : Asset) : M Unit := do
   if let some p := p? then modify fun s => { s with pays := add s.pays (p, a) }
 
 /-- The caller is compared with `b`, or looked up in it, which `inside` turns into a key. -/
-def ask (h : Here) (b : Abs) (inside : Cell → Option Key := fun _ => none) : M Unit := do
+def ask (b : Abs) (inside : Cell → Option Key := fun _ => none) : M Unit := do
   for x in b.from_ do
     if x ≠ .caller && x ≠ .other then modify fun s => { s with asks := add s.asks x }
+  if b.val.isSome then modify fun s => { s with asks := add s.asks .fixed }
   let key? : Option Key := match b.val, b.from_ with
-    | some (.principal p), _ => if p ≠ h.root then some (.address p) else none
+    | some (.principal p), _ => some (.address p)
     | none, [.cell c] => match inside c, c with
       | some k, _ => some k
       | none, .var p n => match b.field with
@@ -139,8 +142,8 @@ def ask (h : Here) (b : Abs) (inside : Cell → Option Key := fun _ => none) : M
 /-- A write to a variable or a map: does the caller or the source decide what is written, rather than what was stored before? -/
 def write (c : Cell) (parts : List Abs) : M Unit := do
   let ok := parts.all fun a => a.from_.all fun
-    | .arg _ => true
-    -- an entry about the caller is the caller's own
+    | .arg _ | .fixed => true
+    -- but a map's entry about the caller is the caller's own
     | .caller => match c with | .var .. => true | _ => false
     | _ => false
   if ok then modify fun s => { s with sets := add s.sets c }
@@ -152,11 +155,11 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   | .contractCaller, _ => return h.caller
   | .currentContract, _ => return .address p
   | .isEq, [a, b] =>
-    if a.isCaller && !b.isCaller then ask h b
-    if b.isCaller && !a.isCaller then ask h a
+    if a.isCaller && !b.isCaller then ask b
+    if b.isCaller && !a.isCaller then ask a
     if let (some x, some y) := (a.val, b.val) then return { val := some (.bool (decide (x = y))) }
     return .of as
-  | .pure .indexOf, [l, x] => if x.isCaller then ask h { l with val := none } fun
+  | .pure .indexOf, [l, x] => if x.isCaller then ask { l with val := none } fun
                                 | .var p n => some (.listed p n)
                                 | _ => none
                               return .of as
@@ -169,11 +172,12 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   | .get f, [a] => return a.get f
   | .varGet n, _ => return .of [] [.cell (.var p n)]
   | .mapGet n _, [k] =>
-    if k.from_.contains .caller then ask h (.of [] [.cell (.map p n)]) fun _ => some (.entry p n)
+    if k.from_.contains .caller then ask (.of [] [.cell (.map p n)]) fun _ => some (.entry p n)
     return .of [] [.cell (.map p n)]
   | .varSet n _, [v] => write (.var p n) [v]; return {}
   | .mapSet n .., [k, v] | .mapInsert n .., [k, v] =>
     if k.from_.contains .caller then modify fun s => { s with joins := add s.joins (.map p n) }
+    else if k.from_.all (fun | .arg _ => true | _ => false) then modify fun s => { s with admits := add s.admits (.map p n) }
     write (.map p n) [k, v]; return {}
   | .mapDelete n _, [k] => write (.map p n) [k]; return {}
   | .ftTransfer t, _ :: a :: _ | .ftBurn t, _ :: a :: _ => pay h a (.ft p t); return {}
@@ -196,7 +200,10 @@ Whatever else it is, it can use what belongs to a contract that calls it as itse
 def unseen (h : Here) (p : Option Principal) (f : String) (as : List Abs) : M Abs := do
   match f, as with
   | "transfer", _ :: a :: _ :: _ | "transfer-memo", _ :: a :: _ :: _ => pay h a (.unseen p)
-  | _, _ => if let some q := h.acting then unless h.frozen do modify fun s => { s with pays := add s.pays (.contract q, .any p f) }
+  | _, _ => pure ()
+  if let some q := h.acting then
+    if h.frozen then modify fun s => { s with acts := add s.acts (q, p, f) }
+    else if f ∉ ["transfer", "transfer-memo"] then modify fun s => { s with pays := add s.pays (.contract q, .any p f) }
   return .of as [.other]
 
 mutual
@@ -217,7 +224,7 @@ partial def run (w : World) (h : Here) (e : Expr) : M Abs := do
   | .op .not [.op .isEq es] => return .of (← es.mapM go)
   | .op o es => runOp h o (← es.mapM go)
   | .tuple ns es => let as ← es.mapM go; return { Abs.of as with fields := ns.zip as }
-  | .tryE a | .filter _ a => go a
+  | .tryE a => go a
   | .unwrapE a b | .unwrapErrE a b => let r ← go a; let _ ← go b; return r
   | .matchOpt a n b c => return (← with_ n (← go a) b).join (← go c)
   | .matchRes a n b m c => let r ← go a; return (← with_ n r b).join (← with_ m r c)
@@ -227,7 +234,11 @@ partial def run (w : World) (h : Here) (e : Expr) : M Abs := do
     let as ← es.mapM go
     match (h.env.lookup x).bind (·.val) with
     | some (.principal p) => callFn w h p f as
-    | _ => unseen h none f as
+    | _ => do
+      -- who names the contract decides what it answers
+      let _ ← unseen h none f as
+      let named := (h.env.lookup x).getD {}
+      return .of (named :: as) (if named.from_.isEmpty then [.other] else [])
   | .asSelf b => run w (itself false) b
   | .asContract ks es b =>
     let _ ← es.mapM go
@@ -236,6 +247,7 @@ partial def run (w : World) (h : Here) (e : Expr) : M Abs := do
   | .fold f a b =>
     let a ← go a; let b ← go b
     return b.join (← callFn w h h.self f [a, .of [a, b]])
+  | .filter f a => let a ← go a; let _ ← callFn w h h.self f [a]; return a
   | .map f es => callFn w h h.self f (← es.mapM go)
 where
   itself (frozen : Bool) : Here := { h with sender := .address h.self, caller := .address h.self, frozen }
@@ -262,8 +274,12 @@ structure Findings where
   asks : List Origin := []
   pays : List (Payer × Asset) := []
   mints : List Cell := []
+  /-- As which contract it calls functions that aren't here, without letting them move what that contract has. `none` if the caller names
+  the one that it calls, which can then do what others allow this contract to do. -/
+  acts : List (Principal × Option Principal × String) := []
   sets : List Cell := []
   joins : List Cell := []
+  admits : List Cell := []
   /-- Everything that it can change. -/
   changes : List Cell := []
   /-- `changesOnly` confirms that `changes` has everything. -/
@@ -301,24 +317,29 @@ def report (w : World) (p : Principal) (f : String) : Findings :=
     let guards := if never then [] else find false
     let assumed := if never || !guards.isEmpty then [] else find true
     { guards := guards ++ assumed, assumes := !assumed.isEmpty, never, asks := facts.asks, pays := facts.pays, mints := facts.mints
-      sets := facts.sets, joins := facts.joins, changes, complete := changesOnly w p f changes }
+      acts := facts.acts, sets := facts.sets, joins := facts.joins, admits := facts.admits, changes, complete := changesOnly w p f changes }
 
-/-- Is the payer an address that the function doesn't compare the caller with? -/
+/-- Can the payer be an address that the function doesn't compare the caller with? -/
 def Findings.risky (a : Findings) : Payer → Bool
   | .contract _ => true
-  | .from_ l => l.all fun x => x = .caller || !a.asks.contains x
+  | .from_ l => l.isEmpty || l.any fun x => x ≠ .caller && !a.asks.contains x
 
-/-- It pays from the contract, mints, or decides a setting. -/
-def Findings.matters (a : Findings) : Bool := a.pays.any (a.risky ·.1) || !a.mints.isEmpty || !a.sets.isEmpty
+/-- It pays from the contract, mints, decides a setting, or lets the caller's contract act as this one. -/
+def Findings.matters (a : Findings) : Bool := a.pays.any (a.risky ·.1) || !a.mints.isEmpty || !a.sets.isEmpty || a.acts.any (·.2.1.isNone)
 
-/-- Maps in which anyone can get an entry, by calling one of these functions: what a user deposited, say. An entry there is no permission. -/
-def open_ (all : List Findings) : List Cell := ((all.filter fun a => a.guards.isEmpty && !a.never).flatMap (·.joins)).eraseDups
-
-/-- A place to look: it `matters`, and nothing was found that limits who can call it. That isn't a bug in itself. -/
-def Findings.look (a : Findings) (opened : List Cell) : Bool :=
-  let limits (G : Guard) := G.keys.all fun
+/-- Did it find a limit on who can call the function, other than an entry in one of the maps `opened`? -/
+def Findings.limited (a : Findings) (opened : List Cell) : Bool :=
+  a.never || a.guards.any fun (_, G) => G.keys.all fun
     | .entry p m => !opened.contains (.map p m)
     | _ => true
-  a.matters && !a.never && !a.guards.any (limits ·.2)
+
+/-- Maps in which anyone can get an entry, by calling some of these functions: what a user deposited, say. An entry there is no permission.
+A function that compares its caller with something doesn't count if it makes an entry for an argument. It adds an admin, as a rule. -/
+partial def open_ (all : List Findings) (opened : List Cell := []) : List Cell :=
+  let more := ((all.filter (!·.limited opened)).flatMap fun a => a.joins ++ if a.asks.isEmpty then a.admits else []).eraseDups
+  if more.all opened.contains then opened else open_ all (opened ++ more).eraseDups
+
+/-- A place to look: it `matters`, and nothing was found that limits who can call it. That isn't a bug in itself. -/
+def Findings.look (a : Findings) (opened : List Cell) : Bool := a.matters && !a.limited opened
 
 end Clarity.Report

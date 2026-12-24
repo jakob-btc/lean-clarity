@@ -102,7 +102,8 @@ def Style.short (y : Style) : Principal → String
 def Style.name (y : Style) (p : Principal) (n : String) : String := if p = y.self then n else s!"{y.short p}.{n}"
 
 def Style.cell (y : Style) : Cell → String
-  | .var p n => s!"variable {y.name p n}"
+  -- the loader names a constant that is read while the contract is deployed so
+  | .var p n => if n.endsWith "#" then s!"constant {y.name p (n.dropEnd 1).toString}" else s!"variable {y.name p n}"
   | .map p n => s!"map {y.name p n}"
   | .ft p t => s!"balances of {y.name p t}"
   | .supply p t => s!"supply of {y.name p t}"
@@ -113,36 +114,42 @@ def Style.source (y : Style) : Origin → String
   | .caller => "the caller"
   | .arg n => s!"argument {n}"
   | .cell c => y.cell c
-  | .fixed => "the source"
+  | .fixed => "a fixed value"
   | .other => "another contract or the chain"
 
 def Style.guard (y : Style) : Who × Guard → String
   | (who, G) =>
     let who := match who with | .sender => "tx-sender" | .caller => "contract-caller" | .either => "tx-sender or contract-caller"
-    "only if " ++ " or ".intercalate (G.keys.map (fun
-      | .var p n => s!"{who} is {y.cell (.var p n)}"
-      | .address p => s!"{who} is {y.short p}"
-      | .field p n f => s!"{who} is {f} of {y.cell (.var p n)}"
-      | .listed p n => s!"{who} is in the list {y.name p n}"
-      | .entry p m => s!"{who} has an entry in {y.cell (.map p m)}") ++
-      G.checks.map fun (p, f) => s!"{y.name p f} accepts {who}")
+    let keys := G.keys.map fun
+      | .var p n => s!"is {y.cell (.var p n)}"
+      | .address p => s!"is {y.short p}"
+      | .field p n f => s!"is {f} of {y.cell (.var p n)}"
+      | .listed p n => s!"is in the list {y.name p n}"
+      | .entry p m => s!"has an entry in {y.cell (.map p m)}"
+    let keys := if keys.isEmpty then [] else [s!"{who} {" or ".intercalate keys}"]
+    "only if " ++ " or ".intercalate (keys ++ G.checks.map fun (p, f) => s!"{y.name p f} accepts {who}")
 
-def Style.asset (y : Style) : Asset → String
-  | .stx => "STX"
-  | .ft p t | .nft p t => y.name p t
-  | .unseen (some p) => s!"tokens of {y.short p}"
-  | .unseen none => "tokens of a contract that the caller names"
-  | .any (some p) f => s!"anything it has, through {y.short p}.{f}"
-  | .any none f => s!"anything it has, through {f} of a contract that the caller names"
+/-- A function that isn't here. -/
+def Style.unseen (y : Style) (f : String) : Option Principal → String
+  | some p => s!"{y.short p}.{f}"
+  | none => s!"{f} of a contract that the caller names"
 
 def Style.pays (y : Style) : Payer × Asset → String
-  | (.contract p, a) => s!"{y.asset a} of {if p = y.self then "the contract" else y.short p}"
-  | (.from_ l, a) => s!"{y.asset a} of an address from {if l.isEmpty then "the source" else " and ".intercalate (l.map y.source)}"
+  | (payer, a) =>
+    let owner := match payer with
+      | .contract p => if p = y.self then "the contract" else y.short p
+      | .from_ l => s!"an address from {if l.isEmpty then "the source" else " and ".intercalate (l.map y.source)}"
+    match a with
+    | .stx => s!"STX of {owner}"
+    | .ft p t | .nft p t => s!"{y.name p t} of {owner}"
+    | .unseen (some p) => s!"tokens of {y.short p}, of {owner}"
+    | .unseen none => s!"tokens that the caller names, of {owner}"
+    | .any p f => s!"anything of {owner}, through {y.unseen f p}"
 
 def Style.who (y : Style) (a : Findings) : List String :=
   if a.never then ["nobody: it never succeeds"] else
   if !a.guards.isEmpty then
-    a.guards.map y.guard ++ if a.assumes then ["if the contracts passed to it are among these"] else []
+    a.guards.map y.guard ++ if a.assumes then ["if each contract passed to it is one of those read here"] else []
   else
   if a.asks.isEmpty then ["anyone"] else [s!"anyone, as far as this can tell. It checks the caller against {", ".intercalate (a.asks.map y.source)}"]
 
@@ -151,6 +158,7 @@ def Style.lines (y : Style) (a : Findings) : List (String × List String) := [
   ("who", y.who a),
   ("moves", a.pays.map y.pays),
   ("mints", a.mints.map fun | .supply p t | .nft p t => y.name p t | c => y.cell c),
+  ("acts", a.acts.map fun (q, p, f) => s!"as {if q = y.self then "the contract" else y.short q} in {y.unseen f p}"),
   ("chooses", a.sets.map y.cell),
   ("changes", a.changes.map y.cell),
   ("unsure", if a.complete then [] else ["it calls a contract that isn't here, or that the caller names, so it may move and change more"])]
@@ -173,8 +181,14 @@ def main (args : List String) : IO UInt32 := do
   let all ← try sources o catch e => return ← fail e.toString
   let fullName (s : Source) := if (Parse.contractId s.name).toOption.isSome then s.name else s!"{o.deployer}.{s.name}"
   if all.isEmpty then return ← fail "no contracts found"
+  let mut kept : List Source := []
+  for s in all.filter (!·.needed) ++ all.filter (·.needed) do
+    match kept.find? (fullName · = fullName s) with
+    | none => kept := kept ++ [s]
+    -- the project's own copy counts, and one download is enough
+    | some t => unless s.needed do return ← fail s!"{fullName s} is given twice: {t.path} and {s.path}"
   let mut loaded : List (Source × Except String Contract) := []
-  for s in all do
+  for s in kept do
     let src ← try IO.FS.readFile s.path catch e => return ← fail e.toString
     let result := do
       let some v := s.version <|> o.version | throw "which Clarity version? Give clarity_version in Clarinet.toml, or --clarity"
@@ -194,6 +208,7 @@ def main (args : List String) : IO UInt32 := do
       else IO.println s!"-- {s.name} can't be loaded"
     IO.println s!"clarity_world world := [{", ".intercalate names}]"
     return 0
+  for (s, r) in results do if let (true, .error e) := (s.needed, r) then IO.eprintln s!"{s.path} can't be used, so calls to it aren't followed: {e}"
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
   let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])
   if o.json then
@@ -217,8 +232,8 @@ def main (args : List String) : IO UInt32 := do
     let list (head : String) (l : List (String × Style × Findings)) : IO Unit := unless l.isEmpty do
       IO.println head
       for (f, _) in l do IO.println s!"  {f}"
-    list "Places to look. These move money, mint or choose a setting, and have no check of the caller:" (look.filter (·.2.2.asks.isEmpty))
-    list "These do too. They check the caller, but not in a way that this can confirm:" (look.filter (!·.2.2.asks.isEmpty))
+    list "Places to look. These move money, mint, choose a setting or act for the caller's contract, and have no check of the caller:" (look.filter (·.2.2.asks.isEmpty))
+    list "These do too. They check the caller, but this can't confirm the check, or anyone can pass it:" (look.filter (!·.2.2.asks.isEmpty))
     let checks := (fine.flatMap fun (_, _, a) => a.guards.flatMap (·.2.checks)).eraseDups
     unless checks.isEmpty do
       IO.println "Checks that the others rely on. Read what they accept:"
