@@ -1,18 +1,20 @@
-import Clarity.Effects
+import Clarity.Report
 import Clarity.Parse
 
 /-!
 # The command `clarity`
 
-`lake exe clarity Clarinet.toml` says which contracts of a project the model can run, and why not the others, with the line.
-For each public function it lists everything that the function could change, whoever calls it.
+`lake exe clarity check Clarinet.toml` says which contracts of a project the model can run, and why not the others, with the line.
+For each public function it says who can call it, whose money it can move, and what it could change.
 -/
-open Clarity
+open Clarity Report
 
 structure Source where
   name : String
   path : String
   version : Option Nat
+  /-- One that the project depends on: it is read, but not reported. -/
+  needed : Bool := false
 
 structure Options where
   files : List String := []
@@ -21,11 +23,14 @@ structure Options where
   lean : Bool := false
   json : Bool := false
 
-def usage := "usage: clarity [--deployer SP…] [--clarity 1-7] [--lean | --json] <Clarinet.toml | contract.clar …>
+def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
+       clarity --lean  [--deployer SP…] [--clarity 1-7] <Clarinet.toml | contract.clar …>
 
-Says which contracts the model can run, and what each public function could change.
-  --clarity    the version of contracts for which the project names none
+check says which contracts the model can run, and for each public function who can call it, whose tokens and STX it can move,
+which settings it can choose, and everything it could change.
   --lean       print the start of a proof file for the contracts instead
+  --deployer   the address of contracts whose file isn't named after their full address
+  --clarity    the version of contracts for which the project names none
   --json       print the result as JSON"
 
 partial def options (o : Options) : List String → Except String Options
@@ -36,6 +41,7 @@ partial def options (o : Options) : List String → Except String Options
     | none => .error usage
   | "--lean" :: rest => options { o with lean := true } rest
   | "--json" :: rest => options { o with json := true } rest
+  | "check" :: rest => options o rest
   | f :: rest => if f.startsWith "-" then .error usage else options { o with files := f :: o.files } rest
 
 def unquote (s : String) : String := (s.replace "\"" "").replace "'" ""
@@ -49,7 +55,7 @@ def project (dir : System.FilePath) (toml : String) : List Source := Id.run do
     if line.startsWith "[" then
       let name := ((line.drop 1).takeWhile (· != ']')).toString
       inside := name.startsWith "contracts."
-      if inside then out := ⟨(unquote (name.drop 10).toString), "", none⟩ :: out
+      if inside then out := ⟨(unquote (name.drop 10).toString), "", none, false⟩ :: out
     else if inside then
       if let [key, value] := (line.splitOn "=").map (fun x : String => x.trimAscii.toString) then
         let value : String := unquote (value.takeWhile (· != '#')).trimAscii.toString
@@ -58,55 +64,135 @@ def project (dir : System.FilePath) (toml : String) : List Source := Id.run do
           if key == "clarity_version" then out := { c with version := value.toNat? } :: rest
   return out.reverse
 
+/-- A contract from its file. `clarinet` puts one with its version next to each contract that it downloads. -/
+def ofFile (path : System.FilePath) (needed : Bool) : IO Source := do
+  let about := path.withExtension "json"
+  let text ← if ← about.pathExists then IO.FS.readFile about else pure ""
+  let version := match (Lean.Json.parse text).bind (·.getObjValAs? String "clarity_version") with
+    | .ok v => (v.drop "Clarity".length).toNat?
+    | .error _ => none
+  return ⟨path.fileStem.getD path.toString, path.toString, version, needed⟩
+
+/-- The contracts that `clarinet` has downloaded for a project. -/
+def requirements (dir : System.FilePath) : IO (List Source) := do
+  let cache := dir / ".cache" / "requirements"
+  unless ← cache.isDir do return []
+  let files := (← cache.readDir).filter (·.path.extension = some "clar")
+  (files.qsort (·.fileName < ·.fileName)).toList.mapM fun f => ofFile f.path true
+
 def sources (o : Options) : IO (List Source) := do
   return (← o.files.mapM fun f => do
-    if f.endsWith ".toml" then return project ((f : System.FilePath).parent.getD ".") (← IO.FS.readFile f)
-    return [⟨(f : System.FilePath).fileStem.getD f, f, none⟩]).flatten
+    unless f.endsWith ".toml" do return [← ofFile f false]
+    let dir := (System.FilePath.mk f).parent.getD "."
+    return project dir (← IO.FS.readFile f) ++ (← requirements dir)).flatten
 
-/-- A contract by its name alone, if it has the project's own address. -/
-def short (deployer : Principal) : Principal → String
-  | .contract c n => if .standard c = deployer then n else (Principal.contract c n).text
+/-! ## In words -/
+
+structure Style where
+  world : World
+  self : Principal
+
+/-- A contract by its name alone, if no other one here has that name. -/
+def Style.short (y : Style) : Principal → String
+  | p@(.contract _ n) =>
+    let same := y.world.filter fun c => match c.id with | .contract _ m => m = n | _ => false
+    if same.length = 1 && same.any (·.id = p) then n else p.text
   | p => p.text
 
-def cellText (deployer self : Principal) (c : Cell) : String :=
-  let of (p : Principal) (n : String) := if p = self then n else s!"{short deployer p}.{n}"
-  match c with
-  | .var p n => s!"variable {of p n}"
-  | .map p n => s!"map {of p n}"
-  | .ft p t => s!"balances of {of p t}"
-  | .supply p t => s!"supply of {of p t}"
-  | .nft p t => s!"owners of {of p t}"
+def Style.name (y : Style) (p : Principal) (n : String) : String := if p = y.self then n else s!"{y.short p}.{n}"
+
+def Style.cell (y : Style) : Cell → String
+  -- the loader names a constant that is read while the contract is deployed so
+  | .var p n => if n.endsWith "#" then s!"constant {y.name p (n.dropEnd 1).toString}" else s!"variable {y.name p n}"
+  | .map p n => s!"map {y.name p n}"
+  | .ft p t => s!"balances of {y.name p t}"
+  | .supply p t => s!"supply of {y.name p t}"
+  | .nft p t => s!"owners of {y.name p t}"
   | .stx => "STX balances"
 
-structure Effect where
-  fn : String
-  changes : List String
-  /-- Whether the list is certainly complete. -/
-  complete : Bool
+def Style.source (y : Style) : Origin → String
+  | .caller => "the caller"
+  | .arg n => s!"argument {n}"
+  | .cell c => y.cell c
+  | .fixed => "a fixed value"
+  | .other => "another contract or the chain"
 
-def effects (deployer : Principal) (w : World) (c : Contract) : List Effect :=
-  c.fns.filterMap fun (n, f) =>
-    if f.kind = .pub then
-      let cells := cellsWritten w c.id n
-      some ⟨n, cells.map (cellText deployer c.id), changesOnly w c.id n cells⟩
-    else none
+def Style.guard (y : Style) : Who × Guard → String
+  | (who, G) =>
+    let who := match who with | .sender => "tx-sender" | .caller => "contract-caller" | .either => "tx-sender or contract-caller"
+    let keys := G.keys.map fun
+      | .var p n => s!"is {y.cell (.var p n)}"
+      | .address p => s!"is {y.short p}"
+      | .field p n f => s!"is {f} of {y.cell (.var p n)}"
+      | .listed p n => s!"is in the list {y.name p n}"
+      | .entry p m => s!"has an entry in {y.cell (.map p m)}"
+    let keys := if keys.isEmpty then [] else [s!"{who} {" or ".intercalate keys}"]
+    "only if " ++ " or ".intercalate (keys ++ G.checks.map fun (p, f) => s!"{y.name p f} accepts {who}")
+
+/-- A function that isn't here. -/
+def Style.unseen (y : Style) (f : String) : Option Principal → String
+  | some p => s!"{y.short p}.{f}"
+  | none => s!"{f} of a contract that the caller names"
+
+def Style.pays (y : Style) : Payer × Asset → String
+  | (payer, a) =>
+    let owner := match payer with
+      | .contract p => if p = y.self then "the contract" else y.short p
+      | .from_ l => s!"an address from {if l.isEmpty then "the source" else " and ".intercalate (l.map y.source)}"
+    match a with
+    | .stx => s!"STX of {owner}"
+    | .ft p t | .nft p t => s!"{y.name p t} of {owner}"
+    | .unseen (some p) => s!"tokens of {y.short p}, of {owner}"
+    | .unseen none => s!"tokens that the caller names, of {owner}"
+    | .any p f => s!"anything of {owner}, through {y.unseen f p}"
+
+def Style.who (y : Style) (a : Findings) : List String :=
+  if a.never then ["nobody: it never succeeds"] else
+  if !a.guards.isEmpty then
+    a.guards.map y.guard ++ if a.assumes then ["if each contract passed to it is one of those read here"] else []
+  else
+  if a.asks.isEmpty then ["anyone"] else [s!"anyone, as far as this can tell. It checks the caller against {", ".intercalate (a.asks.map y.source)}"]
+
+/-- The lines about one function: a heading, and what belongs under it. -/
+def Style.lines (y : Style) (a : Findings) : List (String × List String) := [
+  ("who", y.who a),
+  ("moves", a.pays.map y.pays),
+  ("mints", a.mints.map fun | .supply p t | .nft p t => y.name p t | c => y.cell c),
+  ("acts", a.acts.map fun (q, p, f) => s!"as {if q = y.self then "the contract" else y.short q} in {y.unseen f p}"),
+  ("chooses", a.sets.map y.cell),
+  ("changes", a.changes.map y.cell),
+  ("unsure", if a.complete then [] else ["it calls a contract that isn't here, or that the caller names, so it may move and change more"])]
+
+def Style.json (y : Style) (opened : List Cell) (a : Findings) : Lean.Json :=
+  let list (l : List String) : Lean.Json := .arr (l.map .str).toArray
+  .mkObj <| [("look", .bool (a.look opened)), ("neverSucceeds", .bool a.never), ("onlyFor", list (a.guards.map y.guard)), ("assumesKnownContracts", .bool a.assumes),
+    ("comparesCallerWith", list (a.asks.map y.source))] ++
+    ((y.lines a).drop 1 |>.dropLast).map (fun (h, l) => (h, list l)) ++ [("complete", .bool a.complete)]
+
+def answers (w : World) (c : Contract) : List (String × Findings) :=
+  c.fns.filterMap fun (n, f) => if f.kind = .pub then some (n, report w c.id n) else none
 
 def main (args : List String) : IO UInt32 := do
   let fail (e : String) : IO UInt32 := do IO.eprintln e; return 2
   let o ← match options {} args with
     | .ok o => pure o
     | .error e => return ← fail e
-  let deployer ← match Parse.contractId o.deployer with
-    | .ok p => pure p
-    | .error e => return ← fail e
+  if let .error e := Parse.contractId o.deployer then return ← fail e
   let all ← try sources o catch e => return ← fail e.toString
+  let fullName (s : Source) := if (Parse.contractId s.name).toOption.isSome then s.name else s!"{o.deployer}.{s.name}"
   if all.isEmpty then return ← fail "no contracts found"
+  let mut kept : List Source := []
+  for s in all.filter (!·.needed) ++ all.filter (·.needed) do
+    match kept.find? (fullName · = fullName s) with
+    | none => kept := kept ++ [s]
+    -- the project's own copy counts, and one download is enough
+    | some t => unless s.needed do return ← fail s!"{fullName s} is given twice: {t.path} and {s.path}"
   let mut loaded : List (Source × Except String Contract) := []
-  for s in all do
+  for s in kept do
     let src ← try IO.FS.readFile s.path catch e => return ← fail e.toString
     let result := do
       let some v := s.version <|> o.version | throw "which Clarity version? Give clarity_version in Clarinet.toml, or --clarity"
-      Parse.contract (← Parse.contractId s!"{o.deployer}.{s.name}") v src
+      Parse.contract (← Parse.contractId (fullName s)) v src
     loaded := loaded ++ [({ s with version := s.version <|> o.version }, result)]
   let world := loaded.filterMap (·.2.toOption)
   let results := loaded.map fun (s, r) => (s, do let c ← r; c.check world; return c)
@@ -118,21 +204,40 @@ def main (args : List String) : IO UInt32 := do
         let n := String.join ((s.name.splitOn "-").map (·.capitalize))
         let n := if (n.toList.headD ' ').isAlpha then n else "C" ++ n
         names := names ++ [n]
-        IO.println s!"clarity_contract {n} from \"{s.path}\" at \"{o.deployer}.{s.name}\" version {s.version.getD 4}"
+        IO.println s!"clarity_contract {n} from \"{s.path}\" at \"{fullName s}\" version {s.version.getD 4}"
       else IO.println s!"-- {s.name} can't be loaded"
     IO.println s!"clarity_world world := [{", ".intercalate names}]"
     return 0
-  let told := results.map fun (s, r) => (s, r.map (effects deployer world))
+  for (s, r) in results do if let (true, .error e) := (s.needed, r) then IO.eprintln s!"{s.path} can't be used, so calls to it aren't followed: {e}"
+  let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
+  let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])
   if o.json then
     IO.println <| (Lean.Json.arr (told.map fun (s, r) => Lean.Json.mkObj ([("contract", .str s.name), ("path", .str s.path)] ++ match r with
       | .error e => [("error", .str e)]
-      | .ok es => [("functions", .mkObj (es.map fun e =>
-          (e.fn, .mkObj [("changes", .arr (e.changes.map .str).toArray), ("complete", .bool e.complete)])))])).toArray).pretty
-  else for (s, r) in told do match r with
-    | .error e => IO.println s!"✗ {s.name} ({s.path}): {e}"
-    | .ok es =>
-      IO.println s!"✓ {s.name} (Clarity {s.version.getD 0})"
-      for e in es do
-        let what := if e.changes.isEmpty then "nothing" else ", ".intercalate e.changes
-        IO.println s!"    {e.fn} can change {what}{if e.complete then "" else ", and more: it calls a contract that isn't here, or through a trait"}"
+      | .ok (y, as) => [("functions", .mkObj (as.map fun (f, a) => (f, y.json opened a)))])).toArray).pretty
+  else
+    for (s, r) in told do match r with
+      | .error e => IO.println s!"✗ {s.name} ({s.path}): {e}\n"
+      | .ok (y, as) =>
+        IO.println s!"✓ {s.name} (Clarity {s.version.getD 0})"
+        for (f, a) in as do
+          IO.println s!"  {f}"
+          for (head, l) in y.lines a do
+            unless l.isEmpty do IO.println s!"    {head.pushn ' ' (9 - head.length)}{", ".intercalate l}"
+        IO.println ""
+    let fine := told.flatMap fun (s, r) => match r with
+      | .ok (y, as) => as.map fun (f, a) => (s!"{s.name}.{f}", y, a)
+      | .error _ => []
+    let look := fine.filter (·.2.2.look opened)
+    let list (head : String) (l : List (String × Style × Findings)) : IO Unit := unless l.isEmpty do
+      IO.println head
+      for (f, _) in l do IO.println s!"  {f}"
+    list "Places to look. These move money, mint, choose a setting or act for the caller's contract, and have no check of the caller:" (look.filter (·.2.2.asks.isEmpty))
+    list "These do too. They check the caller, but this can't confirm the check, or anyone can pass it:" (look.filter (!·.2.2.asks.isEmpty))
+    let checks := (fine.flatMap fun (_, _, a) => a.guards.flatMap (·.2.checks)).eraseDups
+    unless checks.isEmpty do
+      IO.println "Checks that the others rely on. Read what they accept:"
+      for (p, g) in checks do
+        let used := fine.filter fun (_, _, a) => a.guards.any (·.2.checks.contains (p, g))
+        IO.println s!"  {({ world, self := p } : Style).short p}.{g}, in {", ".intercalate (used.map (·.1))}"
   return if told.all (·.2.toOption.isSome) then 0 else 1

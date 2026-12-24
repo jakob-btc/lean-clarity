@@ -75,6 +75,11 @@ that is hard to reach. Map entries and NFT owners are compared only through what
 contract that the network has retired, and 7 pass a contract the wrong number of arguments. The contracts run at testnet addresses, since
 the simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
 
+`clarity check` gives answers for 1,037 of the contracts, 6,725 public functions, in 20 seconds. What it says of whose money a function can move
+isn't proven, so `scripts/corpus.sh` compares it with 7,813 successful calls. None contradicts it. In 75 cases a contract or someone else than
+the signer paid, and 67 times the answer named them, once only as "an address from an argument". The other 8 go through a contract that the
+caller names, and there the answer is that it can't tell. This doesn't test which settings a function chooses, or the list of places to look.
+
 ## Known differences from the VM
 
 *The model goes on where the VM aborts. A proof about every run still holds, but the model can show a success that the VM refuses:*

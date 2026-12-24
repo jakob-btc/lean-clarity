@@ -9,8 +9,8 @@ Tests try some inputs. A proof covers all of them: every amount, every caller, a
 contract breaks a proved property, the build fails.
 
 - **Parser and interpreter** for Clarity 1 to 7, with every built-in function.
-- **A report without proofs**: `lake exe clarity Clarinet.toml` lists what each public function of your
-  project could change.
+- **Answers without writing proofs**: `lake exe clarity check Clarinet.toml` says who can call each public function of your project,
+  whose money it can move and what it can change, and [where to look first](docs/guide.md#look-at-your-contracts-first).
 - **Proof tactics** that run a contract on unknown inputs and split on every way it can end.
 - **Tested against the official VM.** Thousands of calls, to hand-written and to randomly generated contracts, are recorded with the
   Clarinet SDK, replayed in Lean, and must match.

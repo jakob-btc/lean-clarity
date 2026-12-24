@@ -8,5 +8,6 @@ import Clarity.Typed
 import Clarity.Total
 import Clarity.Effects
 import Clarity.Guards
+import Clarity.Report
 import Clarity.Token
 import Clarity.Invariant

@@ -4,21 +4,51 @@ How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples
 
 ## Look at your contracts first
 
-This needs no proofs. It says which contracts of a Clarinet project the model can run, and what each public function could change,
-whoever calls it and with any arguments:
+This needs no proofs. It says which contracts of a Clarinet project the model can run, and answers these questions about each public
+function:
 
 ```bash
-lake exe clarity Clarinet.toml
+lake exe clarity check Clarinet.toml
 ```
 
 ```text
+✓ owned (Clarity 4)
+  set-fee
+    who      only if contract-caller is variable owner
+    chooses  variable fee
+    changes  variable fee
+
 ✓ bank (Clarity 4)
-    deposit can change balances of coin.coin, map balances, variable total
-    withdraw can change balances of coin.coin, map balances, variable total
+  withdraw
+    who      anyone, as far as this can tell. It checks the caller against map balances
+    moves    coin.coin of the contract
+    changes  balances of coin.coin, map balances, variable total
 ```
 
-`--json` prints the same for other tools, and `--lean` prints the start of a proof file. Contracts that aren't in the project have to be
-given too, as files. From a clone of this repository, `scripts/lean.sh lake exe clarity …` runs it in Docker, for files inside the clone.
+| Line | Says | How sure |
+| --- | --- | --- |
+| `who` | who can call it with success | A limit that it names, or "nobody", has a proof, `callN_onlyFor`. That "anyone" can call isn't proven |
+| `changes` | everything it could change, for any caller and arguments | Proven by `callN_changesOnly`, unless there is a line `unsure` |
+| `moves`, `mints` | whose tokens and STX it could move, other than the caller's own, and which tokens it could create | Read from the source and tested, not proven |
+| `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do. It is a place to look if the caller names it | Read from the source, not proven |
+| `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | Read from the source, not proven |
+
+At the end it lists the places to look first: functions that move money, mint, choose a setting or act for the caller's contract, and for
+which it found no limit on who can call them. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw
+their own money. The list says where a missing check would hurt.
+
+It can also miss a place:
+
+- A line such as `only if check-is-owner accepts tx-sender` says nothing until you have read that check. These checks are listed at the end.
+- If a function compares the caller with the address that pays, as the standard `transfer` does, it isn't listed. Whether the comparison
+  is enforced isn't checked.
+- If a function that adds admins compares its caller with something, but doesn't enforce it, that function is listed. The functions that only
+  admins can call aren't.
+- A token that the caller names can be a hostile contract. Called with `as-contract`, it can take anything that the contract has.
+
+The command uses the contracts that `clarinet` has downloaded for the project, in `.cache/requirements`. `--json` prints the answers for
+other tools, and `--lean` prints the start of a proof file. From a clone of this repository, `scripts/lean.sh lake exe clarity check …`
+runs it in Docker, for files inside the clone.
 
 ## Set up
 
@@ -113,12 +143,21 @@ change, in [`Examples/Owned.lean`](../Examples/Owned.lean):
 contractCall_only (who := .caller) (keys := [.var owned "owner"]) (by decide +kernel) run
 ```
 
-It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`.
-A key can also be a fixed address, `.address p`, and with several keys the address was one of them. For a constant such as
-`(define-constant OWNER tx-sender)`, that is the address that deployed the contract. The check follows the address through
-`let`, arguments, private functions and calls to other contracts. It understands `asserts!`, `try!`, `unwrap!`, `if`, `and` and `or`.
+It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`,
+and `who := .either` for a function that checks one or the other. With several keys, one of them let the address through:
 
-If who may call is kept in a map, and a function checks it and returns an error, prove once which addresses that function refuses
+| Key | Lets through |
+| --- | --- |
+| `.var c "owner"` | the address in a variable |
+| `.field c "config" "owner"` | the address in a field of a variable |
+| `.listed c "admins"` | those in a list that a variable holds |
+| `.entry c "admins"` | those with an entry in a map. The entry may still say `false` |
+| `.address p` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
+
+The check follows the address through `let`, arguments, private functions and calls to other contracts. It understands `asserts!`,
+`try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you.
+
+If the rule is more than that, and a function checks it and returns an error, prove once which addresses that function refuses
 (`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
 [hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
 
@@ -175,9 +214,8 @@ The fields of a tuple are in alphabetical order.
 - **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`.** The source checks (`changesOnly`, `staysWithin`,
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
-- **`onlyFor` is about one address.** In `(or (is-eq tx-sender A) (is-eq contract-caller B))` there are two, so run such a function
-  instead. The same goes for an owner that is read through a function or a `let`, for a check inside `not`, `match` or `unwrap-panic`,
-  for one that returns `false` after reading a map, and for one more than five calls deep.
+- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at what a map's entry says, or one more
+  than five calls deep. Run such a function instead.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.
 

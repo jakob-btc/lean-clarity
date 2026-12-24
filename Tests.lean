@@ -218,12 +218,14 @@ def withGuard (f : World → Principal → Bool) : Bool := match load guarded wi
 #guard withGuard fun w p => !guardedBy w p "early" (p, "is-owner") && guardedBy w p "early" (p, "is-owner") true
 
 /-- Does `f` only work for the owner, or for one of `more`? The contract's owner is a variable, and `ADMIN` is fixed. -/
-def only (who : Who) (f : String) (more : List Key := []) : Bool :=
+def only (who : Who) (f : String) (more : List Key := []) (version : Nat := 4) : Bool :=
   match load ("(define-data-var owner principal tx-sender) (define-data-var other principal tx-sender) (define-data-var n uint u0)
-    (define-constant ADMIN .boss) (define-constant ERR (err u1))
+    (define-constant ADMIN .boss) (define-constant ERR (err u1)) (define-data-var admins (list 3 principal) (list tx-sender))
+    (define-data-var config {fee: uint, boss: principal} {fee: u0, boss: tx-sender}) (define-map roles principal bool)
+    (define-map ranks {who: principal, rank: uint} {active: bool}) (define-read-only (get-owner) (var-get owner))
     (define-private (is-owner) (is-eq tx-sender (var-get owner)))
     (define-private (check (p principal)) (ok (asserts! (is-eq p (var-get owner)) ERR)))
-    (define-read-only (same (a principal) (b principal)) (is-eq a b)) (define-public (set) (ok (var-set n u1))) " ++ f) with
+    (define-read-only (same (a principal) (b principal)) (is-eq a b)) (define-public (set) (ok (var-set n u1))) " ++ f) version with
   | .ok c => onlyFor [c] c.id "f" who { keys := .var c.id "owner" :: more }
   | .error _ => false
 -- the usual ways to check
@@ -237,6 +239,37 @@ def only (who : Who) (f : String) (more : List Key := []) : Bool :=
 #guard only .sender "(define-public (f) (begin (asserts! (and (is-eq (var-get n) u0) (is-owner)) ERR) (ok (var-set n u1))))"
 #guard only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq tx-sender ADMIN)) ERR) (ok (var-set n u1))))" [.address (.contract 5 "boss")]
 #guard only .sender "(define-constant BOSS tx-sender) (define-public (f) (begin (asserts! (is-eq tx-sender BOSS) ERR) (ok (var-set n u1))))" [.address (.standard 5)]
+-- an owner that is read before, by a function, or in a tuple
+#guard only .sender "(define-public (f) (let ((o (var-get owner))) (asserts! (is-eq tx-sender o) ERR) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (get-owner)) ERR) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (get boss (var-get config))) ERR) (ok (var-set n u1))))" [.field (.contract 5 "t") "config" "boss"]
+#guard only .sender "(define-public (f) (let ((c (var-get config))) (asserts! (is-eq tx-sender (get boss c)) ERR) (ok (var-set n u1))))" [.field (.contract 5 "t") "config" "boss"]
+-- the contract itself, as in a DAO
+#guard only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (as-contract tx-sender)) ERR) (ok (var-set n u1))))" [.address (.contract 5 "t")] 3
+#guard only .either "(define-public (f) (begin (asserts! (or (is-eq tx-sender current-contract) (default-to false (map-get? roles contract-caller))) ERR) (ok (var-set n u1))))" [.address (.contract 5 "t"), .entry (.contract 5 "t") "roles"]
+#guard !only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (as-contract tx-sender)) ERR) (ok (var-set n u1))))" [] 3
+#guard !only .sender "(define-public (f) (begin (asserts! (as-contract (is-eq tx-sender (as-contract tx-sender))) ERR) (ok (var-set n u1))))" [.address (.contract 5 "t")] 3
+-- lists and maps
+def inList (f : String) : Bool := only .sender f [.listed (.contract 5 "t") "admins"]
+def inMap (m f : String) : Bool := only .sender f [.entry (.contract 5 "t") m]
+#guard inList "(define-public (f) (begin (asserts! (is-some (index-of (var-get admins) tx-sender)) ERR) (ok (var-set n u1))))"
+#guard inList "(define-public (f) (let ((l (var-get admins))) (unwrap! (index-of? l tx-sender) ERR) (ok (var-set n u1))))"
+#guard !inList "(define-public (f) (begin (asserts! (is-none (index-of (var-get admins) tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !inList "(define-public (f) (begin (asserts! (is-some (index-of (list tx-sender) tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !inList "(define-public (f) (begin (asserts! (is-some (index-of (var-get admins) (var-get other))) ERR) (ok (var-set n u1))))"
+#guard inMap "roles" "(define-public (f) (begin (asserts! (default-to false (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard inMap "roles" "(define-public (f) (begin (unwrap-panic (map-get? roles tx-sender)) (ok (var-set n u1))))"
+#guard inMap "ranks" "(define-public (f) (begin (asserts! (is-some (map-get? ranks {who: tx-sender, rank: u1})) ERR) (ok (var-set n u1))))"
+#guard inMap "ranks" "(define-public (f) (begin (asserts! (get active (default-to {active: false} (map-get? ranks {who: tx-sender, rank: u1}))) ERR) (ok (var-set n u1))))"
+#guard inMap "ranks" "(define-public (f) (begin (asserts! (default-to false (get active (map-get? ranks {who: tx-sender, rank: u1}))) ERR) (ok (var-set n u1))))"
+#guard !inMap "roles" "(define-public (f) (begin (asserts! (default-to true (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
+#guard !inMap "roles" "(define-public (f) (begin (map-set roles tx-sender true) (unwrap! (map-get? roles tx-sender) ERR) (ok (var-set n u1))))"
+#guard !inMap "ranks" "(define-public (f) (begin (asserts! (is-some (map-get? ranks {who: (var-get other), rank: u1})) ERR) (ok (var-set n u1))))"
+#guard !inMap "ranks" "(define-public (f) (begin (asserts! (get active (default-to {active: true} (map-get? ranks {who: tx-sender, rank: u1}))) ERR) (ok (var-set n u1))))"
+-- one address or the other
+def oneOfTwo := "(define-public (f) (begin (asserts! (or (is-eq tx-sender (var-get owner)) (is-eq contract-caller ADMIN)) ERR) (ok (var-set n u1))))"
+#guard only .either oneOfTwo [.address (.contract 5 "boss")]
+#guard !only .sender oneOfTwo [.address (.contract 5 "boss")] && !only .caller oneOfTwo [.address (.contract 5 "boss")] && !only .either oneOfTwo
 -- and what isn't one
 #guard !only .caller "(define-public (f) (as-contract? () (try! (check contract-caller))))"
 #guard !only .sender "(define-public (f) (begin (try! (check (var-get other))) (ok (var-set n u1))))"
@@ -267,5 +300,58 @@ def across (who : Who) (check arg : String) (byCheck : Bool := false) : Bool :=
 -- there, `contract-caller` is the contract in between
 #guard !across .caller "direct" "contract-caller" && !across .sender "direct" "tx-sender"
 #guard across .sender "given" "tx-sender" true && !across .sender "given" "contract-caller" true
+
+/-! ## What `clarity check` says -/
+
+def answers : List (String × Report.Findings) := match load "(define-data-var owner principal tx-sender) (define-data-var fee uint u0) (define-data-var total uint u0)
+    (define-map stakes principal uint) (define-fungible-token gold) (define-trait t ((ping () (response bool uint)) (rate () (response uint uint))))
+    (define-private (pay (who principal) (amount uint)) (as-contract? ((with-stx amount)) (try! (stx-transfer? amount tx-sender who))))
+    (define-public (set-fee (x uint)) (begin (asserts! (is-eq tx-sender (var-get owner)) (err u1)) (ok (var-set fee x))))
+    (define-public (seize) (ok (var-set owner tx-sender)))
+    (define-public (count) (ok (var-set total (+ (var-get total) u1))))
+    (define-public (stake) (begin (map-set stakes tx-sender u1) (stx-transfer? u1 tx-sender current-contract)))
+    (define-public (unstake) (begin (unwrap! (map-get? stakes tx-sender) (err u2)) (pay tx-sender u1) (ok true)))
+    (define-public (mint) (ft-mint? gold u1 tx-sender))
+    (define-public (move (from principal)) (ft-transfer? gold u1 from tx-sender))
+    (define-public (move-own (from principal)) (begin (asserts! (is-eq tx-sender from) (err u3)) (ft-transfer? gold u1 from .x)))
+    (define-public (ask (c <t>)) (as-contract? () (try! (contract-call? c ping))))
+    (define-private (paid (who principal)) (is-ok (pay who u1)))
+    (define-public (pay-many (l (list 5 principal))) (ok (len (filter paid l))))
+    (define-public (capped (x uint)) (ok (var-set fee (if (> x u100) u100 x))))
+    (define-map vips principal bool) (define-map seconds principal bool) (define-map admins principal bool)
+    (define-public (register (who principal)) (ok (map-set vips who true)))
+    (define-public (promote) (begin (unwrap! (map-get? vips tx-sender) (err u2)) (ok (map-set seconds tx-sender true))))
+    (define-public (second) (begin (unwrap! (map-get? seconds tx-sender) (err u2)) (pay tx-sender u1)))
+    (define-public (admit (who principal)) (begin (asserts! (is-eq tx-sender (var-get owner)) (err u1)) (ok (map-set admins who true))))
+    (define-public (vet (who principal)) (begin (asserts! (match (if (is-eq tx-sender (var-get owner)) (some u1) none) y true false) (err u1))
+      (ok (map-set admins who true))))
+    (define-public (reset) (ok (map-set admins .boss true)))
+    (define-public (sweep) (begin (unwrap! (map-get? admins tx-sender) (err u2)) (pay tx-sender u1)))
+    (define-public (either-one (a principal) (b principal) (x bool)) (begin (asserts! (is-eq tx-sender a) (err u1)) (ft-transfer? gold u1 (if x a b) tx-sender)))
+    (define-public (let-go (c <t>)) (as-contract? ((with-all-assets-unsafe)) (try! (contract-call? c ping))))
+    (define-public (rated (c <t>)) (ok (var-set fee (try! (contract-call? c rate)))))
+    (define-public (never) (begin (asserts! false (err u1)) (ok true)))" with
+  | .ok c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (n, Report.report [c] c.id n) else none
+  | .error _ => []
+def says (f : String) (q : Report.Findings → Bool) : Bool := (answers.lookup f).any q
+def me : Principal := .contract 5 "t"
+#guard says "set-fee" fun a => a.guards = [(.sender, { keys := [.var me "owner"] })] && a.sets = [.var me "fee"] && a.complete
+#guard says "seize" fun a => a.guards = [] && a.sets = [.var me "owner"]
+#guard says "count" fun a => a.sets = [] && a.changes = [.var me "total"]
+#guard says "stake" fun a => a.pays = [] && a.sets = [] && a.joins = [.map me "stakes"]
+#guard says "unstake" fun a => a.pays = [(.contract me, .stx)] && a.guards = [(.sender, { keys := [.entry me "stakes"] })]
+#guard says "mint" fun a => a.mints = [.supply me "gold"]
+#guard says "move" fun a => a.pays = [(.from_ [.arg "from"], .ft me "gold")] && a.asks = []
+#guard says "move-own" fun a => a.asks = [.arg "from"] && !a.matters
+#guard says "ask" fun a => a.pays = [] && a.acts = [(me, none, "ping")] && !a.complete
+#guard says "pay-many" fun a => a.pays = [(.contract me, .stx)]
+#guard says "capped" fun a => a.sets = [.var me "fee"]
+#guard says "either-one" fun a => a.asks = [.arg "a"] && a.matters
+#guard says "let-go" fun a => a.pays = [(.contract me, .any none "ping")]
+#guard says "rated" fun a => a.sets = [.var me "fee"]
+#guard says "never" fun a => a.never && !a.matters
+-- anyone can stake, so an entry in `stakes` is no permission, and nor is one in `vips` or `seconds`. One in `admins` is
+#guard (answers.filter fun a => a.2.look (Report.open_ (answers.map (·.2)))).map (·.1) = ["seize", "unstake", "mint", "move", "ask", "pay-many", "capped", "register",
+  "second", "vet", "reset", "either-one", "let-go", "rated"]
 
 end Tests
