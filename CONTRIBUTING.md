@@ -2,9 +2,12 @@
 
 Bug reports, questions and pull requests are welcome.
 
-**The most useful report is a difference from the VM:** a contract that the model runs differently from Stacks, or refuses although
-the VM accepts it. Please check the [known differences](docs/model.md#known-differences-from-the-vm) first, then open an issue with
-the smallest contract and call that show it. If it could make a proof wrong, see [SECURITY.md](SECURITY.md) instead.
+**The most useful report is a difference from the VM** that isn't one of the
+[known ones](docs/model.md#known-differences-from-the-vm), with the smallest contract and call that show it:
+
+- The model refuses a contract, or has no answer (`stuck`), where the VM works: open an issue.
+- The model gives a different answer than the VM: this could make a proof wrong, so report it privately, as
+  [SECURITY.md](SECURITY.md) explains.
 
 ## Pull requests
 

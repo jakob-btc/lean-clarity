@@ -2,7 +2,8 @@
 
 ## A false proof
 
-A bug that lets lean-clarity prove something false about a contract can hide a real problem in that contract. Please report it
+A bug that lets lean-clarity prove something false about a contract, such as a call that ends differently than on the VM, can hide a
+real problem in that contract. Please report it
 privately, not in a public issue: open the **Security** tab of this repository and choose **Report a vulnerability**. Include the
 contract, the statement and, if you can, the call that shows the statement is wrong on the VM.
 
