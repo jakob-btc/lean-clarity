@@ -30,6 +30,10 @@ about every state holds whatever the chain answers.
 A constant that depends on the state, such as `(define-constant START burn-block-height)`, is set at deployment. The state has it as a
 data variable with `#` after its name (`START#`), which no source can name, so nothing else writes it.
 
+As in the VM, a value that doesn't have its declared type can't be stored, or passed to a function: the run aborts. So from
+deployment on, every variable, map and NFT holds what its contract declares. [`Clarity/Typed.lean`](../Clarity/Typed.lean) proves that
+for all contracts.
+
 Some facts hold for every contract, whatever its code: [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) proves that no transaction
 can make a token's balances add up to more than its supply. So a theorem may assume it (`Balanced`), and doesn't need to assume that a
 transfer fits 128 bits. `callN_keeps` proves the same for any other property that the built-in functions keep.
@@ -62,8 +66,6 @@ limit decides only whether there is an answer: one found at some depth is the an
   plain principal.
 - A Clarity 1 contract that is given a contract by a newer one. The VM still checks it against the newer contract's trait, which can ask
   for more.
-- Arguments of the wrong type when a transaction starts.
-- Storing a value longer than the variable's declared type, which a `fold` over an empty list can return.
 - A call at deployment to a contract that a constant names, which the VM allows only later.
 - STX movements that add up to more than 128 bits, which is more than all STX many times over.
 

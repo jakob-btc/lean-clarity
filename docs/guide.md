@@ -59,7 +59,9 @@ The number after `version` in `clarity_contract` is the Clarity version that the
 | Load a contract | `clarity_contract Name from "file.clar" at "SP….name" version 4` |
 | Say which contracts can call each other | `clarity_world w := [A, B]` |
 | Call a function as a user / as anyone | `transact w depth user contract "fn" args state` / `callN w depth true ctx contract "fn" args state` |
-| State that a call succeeds | Also assume that its arguments have the declared types, which the model doesn't check. For a contract given as a trait, say which one it is: a call to it aborts if it doesn't fit |
+| Say what storage holds | `world.Typed s`, `h.var`, `h.map` and `simp only [clar_typed]`, in [`Clarity/Typed.lean`](../Clarity/Typed.lean). [More below](#say-what-storage-holds) |
+| State something for any arguments | `callN_takes`: a call whose arguments don't have the declared types aborts, so only the others matter. Inside a run, `clar_args h` does this |
+| State that a call succeeds | Give arguments of the declared types, since it aborts otherwise. For a contract given as a trait, say which one it is: a call to it aborts if it doesn't fit |
 | Use a constant that depends on the state, say `START` | Assume that it was set: `s.var contract "START#" = some v`. Deployment sets it. In a state without it, a function that uses it is stuck |
 | State what a call does | `(callN …).Sat fun result state' => …`. An abort is allowed; running into something the model has no answer for is not |
 | Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
@@ -107,29 +109,31 @@ checks an access table of 130 functions this way in a few seconds.
 
 ## Say what storage holds
 
-The model's storage can hold anything, so a theorem about a function that reads a variable or a map has to say what is there.
-Without that, the run gets `stuck`, and the goal turns into `False`. On chain it holds, since deployment sets every variable and the
-VM checks the type of everything that is stored; the model leaves it to you. The bank example states it once, as a structure:
+A theorem about a function that reads a variable or a map has to say what is there. Without that, the run gets `stuck`, and the goal
+turns into `False`. Assume `world.Typed s`: every variable is set, and everything stored has the type that its contract declares. That
+isn't a restriction. The VM checks each value before it stores it, and so does the model, so the library proves for every contract that
+it holds after deployment (`World.typed_deployed`) and that no call can change it (`World.Typed.call`).
+
+`clar_typed` turns a declared type into the value's parts. This reads the bank's total, where `total s` is the number:
 
 ```lean
-structure Typed (s : State) : Prop where
-  total : s.var bank "total" = some (.uint (total s))
-  balances : ∀ p, s.map bank "balances" (key p) = none ∨
-    s.map bank "balances" (key p) = some (.tuple [("amount", .uint (owed s p))])
+theorem read_total {s : State} (h : world.Typed s) : s.var bank "total" = some (.uint (total s)) := by
+  obtain ⟨v, hv, ht⟩ := h.var bank "total" rfl
+  simp only [clar_typed] at ht
+  obtain ⟨n, rfl⟩ := ht
+  simp [total, hv]
 ```
 
-`total` and `owed` read the numbers. A map entry can also be missing, so there are two cases. Each theorem then assumes `Typed s`, and
-gives the facts it needs to the tactic:
+`h.map` does the same for a map. An entry can also be missing, so it gives two cases. Then pass those facts to the tactic:
 
 ```lean
-  have h1 := h.total
-  have h2 := h.balances ctx.sender
+  have h1 := read_total h
+  have h2 := read_balance h ctx.sender
   simp only [clar_find, key] at h1 h2 ⊢
   rcases h2 with h2 | h2 <;> clar_run [h1, h2]
 ```
 
-A theorem about several calls in a row also has to show that each call leaves the state `Typed`, as `Booked` does in the example. The
-fields of a tuple are in alphabetical order. A later version is planned to prove this for every contract, which may change such proofs.
+The fields of a tuple are in alphabetical order.
 
 ## What a statement leaves open
 

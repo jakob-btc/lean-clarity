@@ -47,9 +47,9 @@ theorem vault_args {f : String} (hf : f ∈ vaultFns) {fd : FnDef} (h : hbtc.fin
   · obtain ⟨⟨a, rfl⟩, -⟩ := ht; exact .fund a
   · obtain ⟨⟨l, rfl, -, h⟩, -⟩ := ht; obtain ⟨ids, rfl⟩ := Shape.holdsAll_uint h; exact .fundMany ids
 
-/-- The calls that others can make, with any arguments. What this leaves out is what property 6 assumes: a holder of the protocol role never calls the
-four `gated` functions itself, except from the contracts here, and sBTC's own protocol never lowers the vault's spendable sBTC. A call to one of the
-four functions in `tokenFromCaller` with a token outside the model counts as changing nothing. -/
+/-- The calls that others can make, with any arguments. What this leaves out is what property 6 assumes: a holder of the protocol role
+never calls the four `gated` functions itself, except from the contracts here, and sBTC's own protocol never lowers the vault's
+spendable sBTC. A call to one of the four functions in `tokenFromCaller` with a token outside the model counts as changing nothing. -/
 inductive Call (s : State) (caller : Principal) : Principal → String → Prop
   | vault {f} : f ∈ vaultFns → Call s caller vault f
   | other {r f} : r ∈ table → r.contract ≠ vault → f ∈ r.fns → ((r.contract, f) ∈ gated → ¬ Role.protocol.holds s caller) →
