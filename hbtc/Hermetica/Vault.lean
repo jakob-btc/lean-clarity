@@ -71,10 +71,16 @@ theorem sbtc_transfer (d : Nat) (ctx : Ctx) (a : Nat) (p q : Principal) (memo : 
 
 /-! ## Requesting -/
 
+/-- The fee for leaving that `user` pays, in basis points: the express fee, the user's own fee if one is set, or the usual one. -/
+def exitFee (s : State) (user : Principal) (express : Bool) : Nat :=
+  if express then num s "express-fee" else match s.map accounts "custom-exit-fee" (assetKey user) with
+    | some (.tuple [(_, .uint fee)]) => fee
+    | _ => num s "exit-fee"
+
 /-- What `get-redeem-state` returns. -/
 theorem redeem_state (d : Nat) (ctx : Ctx) (p : Principal) (x : Bool) (s : State) (h : Typed s) :
     (callN hbtc (d + 6) true ctx accounts "get-redeem-state" [.principal p, .bool x] s).Sat fun v s' =>
-      s' = s ∧ ∃ fee cool on on', v = .tuple [("cooldown", .uint cool), ("exit-fee", .uint fee), ("min-redeem", .uint (num s "min-redeem")),
+      s' = s ∧ ∃ cool on on', v = .tuple [("cooldown", .uint cool), ("exit-fee", .uint (exitFee s p x)), ("min-redeem", .uint (num s "min-redeem")),
         ("redeem-enabled", .bool on), ("request-redeem-enabled", .bool on'), ("share-price", .uint (price s))] := by
   have h1 := h.cooldowns (assetKey p)
   have h2 := h.exitFees (assetKey p)
@@ -83,7 +89,7 @@ theorem redeem_state (d : Nat) (ctx : Ctx) (p : Principal) (x : Bool) (s : State
   generalize hx : callN hbtc _ _ _ _ "get-share-price" _ _ = x
   rcases Out.Sat.use hx (share_price _ _ _ _ h) with ⟨v, s1, rfl, rfl, rfl, -⟩ | ⟨e, s1, rfl⟩ <;> clear hx
   · rcases h1 with h1 | ⟨c, h1⟩ <;> rcases h2 with h2 | ⟨e, h2⟩ <;> clar_run [h, h1, h2] <;>
-      exact ⟨rfl, _, _, _, _, rfl⟩
+      exact ⟨rfl, _, _, _, by simp only [exitFee, assetKey, clar_find, *]; rfl⟩
   · clar_step
 
 /-- What a request may change besides its claim: the express allowance. -/

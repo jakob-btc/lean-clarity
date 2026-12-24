@@ -7,7 +7,8 @@ import pathlib, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
 from mutants import main
 
-CONTROLLER, STATE, HQ, VAULT, TOKEN = (f"contracts/mainnet/{n}.clar" for n in ("controller-hbtc-v1", "state-hbtc-v1", "hq-v1", "vault-hbtc-v1-2", "token-hbtc"))
+CONTROLLER, STATE, HQ, VAULT, TOKEN, RESERVE, FUND = (f"contracts/mainnet/{n}.clar" for n in (
+    "controller-hbtc-v1", "state-hbtc-v1", "hq-v1", "vault-hbtc-v1-2", "token-hbtc", "reserve-hbtc-v1", "reserve-fund-hbtc-v1"))
 # name, file, old text, new text (first occurrence after the anchor), anchor
 CONTRACT = [
     ("covered loss: price change has the wrong sign", CONTROLLER, "is-add: true}", "is-add: false}", "(define-private (handle-loss-covered"),
@@ -53,6 +54,25 @@ CONTRACT = [
     ("access: anyone may set the deposit cap", STATE, "(try! (contract-call? .hq-v1 check-is-owner contract-caller))", "true", "(define-public (set-deposit-cap"),
     ("access: confirming one setting changes another", STATE, "(confirm-var-update MAX_REWARD)", "(confirm-var-update MGMT_FEE)", ""),
     ("access: the guardian's switch checks for the wrong role", STATE, "check-is-guardian", "check-is-fee-setter", "(define-public (disable-vault"),
+    ("time lock: a setting can be confirmed early", STATE, "(try! (contract-call? .hq-v1 check-timelock (get ts entry)))", "true", "(define-private (confirm-update"),
+    ("time lock: a role can be confirmed early", HQ, "(try! (check-timelock (get ts entry)))", "true", "(define-private (confirm-update"),
+    ("time lock: a setting is dated without the waiting time", STATE, "(+ stacks-block-time (contract-call? .hq-v1 get-timelock))", "stacks-block-time", "(define-private (request-update"),
+    ("time lock: the wait can be cut to an hour", HQ, "timelock: u86400", "timelock: u3600", "(define-constant min"),
+    ("time lock: a new wait applies at once", HQ, "(ok (var-set next-timelock new-entry))", "(ok (begin (var-set timelock duration) (var-set next-timelock new-entry)))", "(define-public (request-new-timelock"),
+    ("time lock: another value than the requested one is set", STATE, "(var-set max-deviation val)", "(var-set max-deviation (+ val u1))", "(define-private (execute-var-update"),
+    ("time lock: the owner can add a protocol contract at once", HQ, "(request-update PROTOCOL address is-add)", "(begin (try! (check-is-owner contract-caller)) (ok (map-set roles { type: PROTOCOL, address: address } { active: is-add })))", "(define-public (request-protocol-update"),
+    ("time lock: a new wait can be confirmed early", HQ, "(try! (check-timelock (get ts entry)))", "true", "(define-public (confirm-new-timelock"),
+    ("cap on losses: rewards can come a minute too soon", STATE, "(>= stacks-block-time (+ (get-last-log-ts) (get-update-window)))", "(>= (+ stacks-block-time u60) (+ (get-last-log-ts) (get-update-window)))", "(define-read-only (check-update-window"),
+    ("reserve: it pays any recipient", RESERVE, "check-is-protocol-two contract-caller recipient", "check-is-protocol-two contract-caller contract-caller", "(define-public (transfer"),
+    ("reserve fund: it pays any recipient", FUND, "check-is-protocol-two contract-caller recipient", "check-is-protocol-two contract-caller contract-caller", "(define-public (transfer"),
+    ("hq: the second address isn't checked for the protocol role", HQ, "(check-is-protocol address-2)", "(ok true)", "(define-read-only (check-is-protocol-two"),
+    ("cap on losses: the time of a reward isn't recorded", STATE, "(var-set last-log-ts stacks-block-time)", "true", "(define-private (update-last-log-ts"),
+    ("cap on losses: twice the limit is allowed", STATE, "(<= deviation threshold)", "(<= deviation (* u2 threshold))", "(define-read-only (check-max-deviation"),
+    ("redeeming: only a manager may", VAULT, "(redeem-internal claim-id)", "(begin (try! (contract-call? .hq-v1 check-is-manager contract-caller)) (redeem-internal claim-id))", "(define-public (redeem "),
+    ("redeeming: an express claim is refused", VAULT, "(asserts! (>= stacks-block-time (get ts claim)) ERR_NOT_COOLED_DOWN)", "(asserts! (and (not (get is-express claim)) (>= stacks-block-time (get ts claim))) ERR_NOT_COOLED_DOWN)", "(define-private (redeem-internal"),
+    ("redeeming: a user's own exit fee has no maximum", STATE, "(asserts! (<= new-exit-fee (get exit-fee max)) ERR_ABOVE_MAX)", "true", "(define-public (set-custom-exit-fee "),
+    ("redeeming: nor has one set in a batch", STATE, "(asserts! (<= new-exit-fee (get exit-fee max)) ERR_ABOVE_MAX)", "true", "(define-private (set-custom-exit-fee-iter"),
+    ("redeeming: the express fee can be 100%", STATE, "express-fee: u200", "express-fee: u10000", "(define-constant max"),
     ("access: a function the table doesn't list", HQ, "(define-public (disable-protocol)", "(define-public (extra) (ok true))\n(define-public (disable-protocol)", ""),
 ]
 # A harmless change that the proofs must survive.
