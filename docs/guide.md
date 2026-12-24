@@ -177,7 +177,7 @@ The fields of a tuple are in alphabetical order.
   can pass `closedWorld := true`; the result is then only about callees in the world.
 - **`onlyFor` is about one address.** In `(or (is-eq tx-sender A) (is-eq contract-caller B))` there are two, so run such a function
   instead. The same goes for an owner that is read through a function or a `let`, for a check inside `not`, `match` or `unwrap-panic`,
-  for one that returns `false` after reading a map, and for one more than six calls deep.
+  for one that returns `false` after reading a map, and for one more than five calls deep.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.
 

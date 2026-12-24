@@ -49,7 +49,7 @@ end
 
 /-- What an address is compared with. -/
 inductive Key where
-  /-- A data variable of a contract. -/
+  /-- A data variable of a contract. A constant that reads storage at deployment is one too, with `#` after its name. -/
   | var (contract : Principal) (name : String)
   /-- An address that is written out, or a constant. For `(define-constant OWNER tx-sender)` it is the address that deployed the contract. -/
   | address (p : Principal)
