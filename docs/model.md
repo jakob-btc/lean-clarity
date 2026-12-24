@@ -30,7 +30,7 @@ about every state holds whatever the chain answers.
 A constant that depends on the state, such as `(define-constant START burn-block-height)`, is set at deployment. The state has it as a
 data variable with `#` after its name (`START#`), which no source can name, so nothing else writes it.
 
-As in the VM, a value that doesn't have its declared type can't be stored, or passed to a function: the run aborts. So from
+As in the VM, a value that doesn't have its declared type can't be stored, or passed to a function: the run aborts. (Lists have one [exception](#known-differences-from-the-vm).) So from
 deployment on, every variable, map and NFT holds what its contract declares. [`Clarity/Typed.lean`](../Clarity/Typed.lean) proves that
 for all contracts.
 
@@ -66,12 +66,15 @@ limit decides only whether there is an answer: one found at some depth is the an
   plain principal.
 - A Clarity 1 contract that is given a contract by a newer one. The VM still checks it against the newer contract's trait, which can ask
   for more.
+- Storing a list that fits its declared type, but that the VM still counts as longer, or as a list of longer items. That takes a list
+  from `filter` or `replace-at?`, returned by a `fold` over an empty list.
 - A call at deployment to a contract that a constant names, which the VM allows only later.
 - STX movements that add up to more than 128 bits, which is more than all STX many times over.
 
 *The model has no answer (`stuck`), or refuses the contract:*
 
 - `replace-at?` on a list, with an item that isn't like any in the list. The VM decides by the list's declared type.
+- A call with the wrong number of arguments, or to a function that doesn't exist or is private. The VM aborts.
 - Values of `define-fungible-token`'s maximum supply that depend on the state.
 - A call through a trait if the world lacks the contract that defines the trait, unless the contract called has `impl-trait` for it.
 - One variable name that stands for several traits in the same function, or for a trait that only another contract's result tells.

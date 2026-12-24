@@ -106,7 +106,7 @@ BUILTIN = [
 # That `impl-trait` counts can't show in a recording: the VM checks it at deployment as strictly as at a call. `Tests.lean` has it.
 FITTING = [
     ("a trait's private function is called", "if fd.kind = .priv then .differs else", "", "def World.fit"),
-    ("a trait's parameters are compared the wrong way round", "Shape.takesAll params asked", "Shape.takesAll asked params", "def World.fit"),
+    ("a trait's parameters are compared the wrong way round", "Shape.takesAll fd.types asked", "Shape.takesAll asked fd.types", "def World.fit"),
     ("a trait's list may be longer than the function takes", "decide (n ≤ m) && a.takes b", "a.takes b", "def Shape.takes "),
     ("a result may be a longer list than the trait says", "decide (vs.length ≤ n) && t.holdsAll vs", "t.holdsAll vs", "def Shape.holds "),
     ("a contract isn't a trait's result", "| .trait _, .principal (.contract ..) => true\n", "", "def Shape.holds "),
@@ -158,7 +158,7 @@ CHECKER = [
     ("a contract passed on keeps the first trait", "modify fun g => { g with traits := (key, n) :: g.traits }", "modify fun g => { g with traits := (key, (g.traits.head?.map (·.2)).getD n) :: g.traits }", ""),
     ("a long name is read at deployment as it is now", "readOtherwise t || es.any", "es.any", ""),
     ("a parameter keeps extra fields", "do Ty.merge t a)", "do Ty.join t a)", ""),
-    ("a token's identifier isn't compared with its type", "  | .nftMint n, _ |", "  | .nftMint n, _ => return .resp .bool .uint\n  |", ""),
+    ("a token's identifier isn't compared with its type", "  | .nftMint n _, _ |", "  | .nftMint n _, _ => return .resp .bool .uint\n  |", ""),
     # what `op` does with its arguments and, say, `mapSet` with its key are two layers of the same check, so this drops both
     ("built-ins keep extra fields", "if t.isMixed then throw", "if t.isMixed && a != .never && b != .never && !(match a, b with | .tuple _, .mixed _ => true | _, _ => false) then throw", "def merge"),
     ("tuples with different fields come together", "if t.isMixed then throw", "if false then throw", "def merge"),

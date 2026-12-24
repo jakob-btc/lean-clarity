@@ -39,6 +39,13 @@
 (define-public (to-map (l (list 2 (buff 4)))) (ok (map own (list (long l)))))
 (define-public (to-filter (l (list 2 (buff 4)))) (ok (len (filter short (list (long l))))))
 
+;; The VM counts what `filter` returns as a list of up to four, yet it takes one that fits as an argument
+(define-private (first-item (x (buff 4)) (acc (list 4 uint))) (list u1))
+(define-private (is-one (i uint)) (is-eq i u1))
+(define-private (few (x (list 1 uint))) (len x))
+(define-public (to-few (l (list 2 (buff 4)))) (ok (few (fold first-item l (filter is-one (list u1 u2 u3 u4))))))
+(define-public (to-too-few (l (list 2 (buff 4)))) (ok (few (fold first-item l (list u1 u2)))))
+
 ;; Nothing checks these
 (define-public (no-let (l (list 2 (buff 4)))) (let ((x (long l))) (ok (len x))))
 (define-public (no-list (l (list 2 (buff 4)))) (ok (len (list (long l) (long l)))))

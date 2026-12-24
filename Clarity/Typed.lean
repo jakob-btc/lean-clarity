@@ -7,7 +7,7 @@ The VM checks each value that a contract stores against the type it declared, an
 as declared (`World.asDeclared`, which `clarity_world w` proves as `w.declared`), no transaction can store anything else: `World.Typed.transact`. It holds
 once the contracts are deployed (`World.typed_deployed`), so a theorem can assume it.
 
-`World.Typed.var` and `World.Typed.map` say what that means for one variable or map entry. `clar_typed` turns it into the value's
+`World.Typed.var` and `World.Fits.map` say what that means for one variable or map entry. `clar_typed` turns it into the value's
 parts: a `uint` is `.uint n` for some `n`, and a tuple has just its fields.
 -/
 namespace Clarity
@@ -182,31 +182,6 @@ theorem typed_kept (w : World) : KeptIf w.opAsDeclared w.Typed where
       | exact ⟨h1, fun p n t ht => h2 p n t ht _ (.head _)⟩
       | trivial
 
-/-- Whatever holds of a call with arguments of the declared types holds of every call, if it holds of one that changes nothing. -/
-theorem _root_.Clarity.callN_takes {P : State → Prop} {d : Nat} {ctx : Ctx} {p : Principal} {f : String} {args : List Value}
-    (hs : P s) (h : ∀ fd, w.find p f = some fd → fd.params.length = args.length → takes fd.types args = true →
-      (callN w d true ctx p f args s).Leaves P) : (callN w d true ctx p f args s).Leaves P := by
-  cases d with
-  | zero => rw [callN_zero]; trivial
-  | succ d =>
-    cases hf : w.find p f with
-    | none => rw [callN_succ, hf]; trivial
-    | some fd =>
-      cases hb : bindParams fd.params args with
-      | none =>
-        rw [callN_succ, hf]; dsimp only
-        split
-        · trivial
-        · rw [hb]; trivial
-      | some env =>
-        cases ht : takes fd.types args with
-        | true => exact h fd hf (bindParams_length hb) ht
-        | false =>
-          rw [callN_succ, hf]; dsimp only
-          split
-          · trivial
-          · rw [hb]; simp only [ht, Bool.false_eq_true, ite_false]; exact hs
-
 section
 variable (hw : w.asDeclared = true)
 include hw
@@ -330,6 +305,31 @@ theorem Fits.empty : w.Fits Parse.emptyState := by
   constructor <;> intros <;> rename_i h <;> cases h
 
 end World
+
+/-- Whatever holds of a call with arguments of the declared types holds of every call, if it holds of one that changes nothing. -/
+theorem callN_takes {w : World} {s : State} {P : State → Prop} {d : Nat} {ctx : Ctx} {p : Principal} {f : String} {args : List Value}
+    (hs : P s) (h : ∀ fd, w.find p f = some fd → fd.params.length = args.length → takes fd.types args = true →
+      (callN w d true ctx p f args s).Leaves P) : (callN w d true ctx p f args s).Leaves P := by
+  cases d with
+  | zero => rw [callN_zero]; trivial
+  | succ d =>
+    cases hf : w.find p f with
+    | none => rw [callN_succ, hf]; trivial
+    | some fd =>
+      cases hb : bindParams fd.params args with
+      | none =>
+        rw [callN_succ, hf]; dsimp only
+        split
+        · trivial
+        · rw [hb]; trivial
+      | some env =>
+        cases ht : takes fd.types args with
+        | true => exact h fd hf (bindParams_length hb) ht
+        | false =>
+          rw [callN_succ, hf]; dsimp only
+          split
+          · trivial
+          · rw [hb]; simp only [ht, Bool.false_eq_true, ite_false]; exact hs
 
 /-! ## What a value of a type looks like -/
 namespace Shape

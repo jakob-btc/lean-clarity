@@ -17,7 +17,7 @@ Property 6 and the ones that build on it have further assumptions, listed below 
 | **3. Deposits** (`deposit_call`) | The exact share price does not fall, if shares existed before. The caller's sBTC goes to the reserve, and the shares are the deposit's value at the exact price, rounded down. |
 | **4. Funding claims** (`fund_claim_call`, `fund_claim_many_call`) | The exact share price does not fall, if shares remain. Each claim is funded once, at the displayed price rounded down, and its shares are burned. The caller is a manager, or the claim has cooled down (`fund-claim` only). |
 | **5. Round trip** (`round_trip_call`) | A claim for a deposit's shares, funded by `fund-claim` while net assets and supply are as the deposit left them, are worth no more than the deposit, if shares existed before it. This is about one claim, not a deposit split over several. |
-| **6. Claims are covered** (`covered_from_deployment`) | From deployment on, after any calls by anyone, with any arguments: the vault's spendable sBTC covers all funded claims together, fees included, and its hBTC covers all claims still waiting. |
+| **6. Claims are covered** (`covered_always`, `covered_from_deployment`) | From any state without claims, such as at deployment, and after any calls by anyone, with any arguments: the vault's spendable sBTC covers all funded claims together, fees included, and its hBTC covers all claims still waiting. |
 | **7. Batches** (`redeem_many`) | Each entry of `redeem-many` either pays its claim, or returns an error and changes nothing. |
 | **8. Access** (`access`, `complete`, [`Callers.lean`](Hermetica/Callers.lean)) | The caller is one that the access table, `table` in [`Access.lean`](Hermetica/Access.lean), allows. Any call, successful or not, changes at most the parts of storage that the table lists. All 130 public functions of the nine contracts are in it. Four of them call a token that their caller names, and are covered for the tokens in the model only (see below). |
 | **9. Solvency** (`update_state_call`) | After any accounting update, pending fees and pending reserve amounts together do not exceed total assets. |
@@ -40,7 +40,7 @@ Properties 6, 7 and 12 also assume:
   according to their source, which we read but didn't check in Lean. The owner could give the role to another contract.
 - **sBTC's own protocol never lowers the vault's spendable sBTC.** It could, since it can burn and lock anyone's. What it does to
   other accounts, or mints to the vault, is covered (`History.elsewhere`), and so are sBTC's `transfer`, `transfer-many` and
-  withdrawals by users.
+  withdrawals by users. Such a change from outside is assumed to keep the declared types of storage, as the network ensures.
 
 The *displayed* price is what `get-share-price` returns, rounded down to eight decimals (`price_is_share_price`). The
 *exact* price is net assets divided by shares, without rounding.

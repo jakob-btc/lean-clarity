@@ -151,7 +151,7 @@ inductive History (s : State) : State → Prop
       ((contractCall hbtc (d + 12) sender caller p f args t).result t).2 = t' → History s t'
   | later {t t' : State} : History s t → t'.var = t.var → t'.map = t.map → t'.ft = t.ft → t'.supply = t.supply → History s t'
   /-- Anything else that leaves the vault's claims and their numbering alone and does not lower its coins, such as sBTC
-  minted to, burned from or locked for other accounts. -/
+  minted to, burned from or locked for other accounts. The VM keeps the types of storage there too. -/
   | elsewhere {t t' : State} : History s t → VaultKept t t' → Typed t' → History s t'
 
 theorem History.typed {s t : State} (h0 : Typed s) (h : History s t) : Typed t := by
@@ -182,7 +182,8 @@ theorem history {s t : State} (ht : Typed s) (h0 : ClaimsCovered s) (h : History
 theorem covered_always {s t : State} (ht : Typed s) (h0 : ∀ k, s.map vault "claims" k = none) (h : History s t) : ClaimsCovered t :=
   (history ht (covered_at_first h0) h).1
 
-/-- In particular from deployment on, with no assumption about storage. -/
+/-- In particular from deployment on. `deployed` is what deploying these contracts to an empty chain leaves in the model. What else was
+on the chain can come in by `History.elsewhere`. -/
 theorem covered_from_deployment {t : State} (h : History deployed t) : ClaimsCovered t :=
   covered_always deployed_typed deployed_claims h
 
