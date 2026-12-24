@@ -4,31 +4,13 @@ import Clarity.Invariant
 # Storage holds values of its declared types
 
 The VM checks each value that a contract stores against the type it declared, and so does the model. So in a world that uses its storage
-as declared (`World.asDeclared`, which one `decide` shows), no transaction can store anything else: `World.Typed.transact`. It holds
+as declared (`World.asDeclared`, which `clarity_world w` proves as `w.declared`), no transaction can store anything else: `World.Typed.transact`. It holds
 once the contracts are deployed (`World.typed_deployed`), so a theorem can assume it.
 
 `World.Typed.var` and `World.Typed.map` say what that means for one variable or map entry. `clar_typed` turns it into the value's
 parts: a `uint` is `.uint n` for some `n`, and a tuple has just its fields.
 -/
 namespace Clarity
-
-def World.varType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.vars n)
-/-- Of the keys and of the values. -/
-def World.mapType (w : World) (p : Principal) (n : String) : Option (Shape × Shape) := (w.contract p).bind (lookup ·.decls.maps n)
-def World.nftType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.nfts n)
-
-/-- Does contract `p` use its storage with the types it declared? -/
-def World.opAsDeclared (w : World) (p : Principal) : Op → Bool
-  | .varSet n t => decide (w.varType p n = some t)
-  | .mapSet n k v | .mapInsert n k v => decide (w.mapType p n = some (k, v))
-  | .nftMint n t | .nftTransfer n t => decide (w.nftType p n = some t)
-  | _ => true
-
-/-- Every contract uses its storage as declared, deployment sets every data variable, and no two contracts have the same address and
-name. The parser and `clarity_world` see to all three. -/
-def World.asDeclared (w : World) : Bool :=
-  w.allOps w.opAsDeclared && decide (w.map (·.id)).Nodup && w.all fun c => c.init.all (·.2.all (w.opAsDeclared c.id)) &&
-    c.decls.vars.all fun v => c.init.any (·.1 == some v.1)
 
 /-- What is in storage has its declared type. -/
 structure World.Fits (w : World) (s : State) : Prop where
@@ -87,6 +69,13 @@ theorem Fits.setNft (h : w.Fits s) {p : Principal} {n : String} {i : Value} {o :
   split at hq
   · rename_i e; obtain ⟨rfl, rfl, rfl⟩ := e; exact hv t q ht hq
   · exact h.nfts p' n' t i' q ht hq
+
+theorem Typed.setMap (h : w.Typed s) {p : Principal} {n : String} {k : Value} {o : Option Value}
+    (hv : ∀ t u v, w.mapType p n = some (t, u) → o = some v → t.holds k = true ∧ u.holds v = true) : w.Typed (s.setMap p n k o) :=
+  ⟨h.toFits.setMap hv, h.set⟩
+theorem Typed.setNft (h : w.Typed s) {p : Principal} {n : String} {i : Value} {o : Option Principal}
+    (hv : ∀ t q, w.nftType p n = some t → o = some q → t.holds i = true) : w.Typed (s.setNft p n i o) :=
+  ⟨h.toFits.setNft hv, h.set⟩
 
 theorem fits_kept (w : World) : KeptIf w.opAsDeclared w.Fits where
   clear _ h := h.congr rfl rfl rfl
@@ -201,8 +190,8 @@ theorem asDeclared.ops : w.allOps w.opAsDeclared = true := by
   simp only [asDeclared, Bool.and_eq_true] at hw; exact hw.1.1
 
 /-- **No call can put a value of another type into storage**, whoever makes it, with any arguments, and however it ends. -/
-theorem Typed.call (h : w.Typed s) (d : Nat) (sender caller p : Principal) (f : String) (args : List Value) :
-    (contractCall w d sender caller p f args s).Leaves w.Typed :=
+theorem Typed.call (h : w.Typed s) (d : Nat) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) :
+    (callN w d true ctx p f args s).Leaves w.Typed :=
   callN_keepsIf (typed_kept w) (asDeclared.ops hw) d _ _ _ _ _ s (.inl rfl) h
 
 /-- Nor can a transaction. -/

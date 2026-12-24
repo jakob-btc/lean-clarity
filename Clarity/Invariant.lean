@@ -22,25 +22,6 @@ structure Kept (P : State → Prop) : Prop where
   add : ∀ s m, P s → P (s.addMoved m)
   var : ∀ s c n v, P s → P (s.setVar c n v)
 
-mutual
-/-- `q` holds for every built-in in the expression. -/
-def Expr.all (q : Op → Bool) : Expr → Bool
-  | .lit _ | .var _ => true
-  | .let1 _ a b | .seq a b | .unwrapE a b | .unwrapErrE a b | .fold _ a b => a.all q && b.all q
-  | .ite a b c | .matchOpt a _ b c | .matchRes a _ b _ c => a.all q && b.all q && c.all q
-  | .ret a | .tryE a | .asSelf a | .filter _ a => a.all q
-  | .op o es => q o && allArgs q es
-  | .tuple _ es | .call _ es | .callContract _ _ es | .callTrait _ _ _ es | .map _ es => allArgs q es
-  | .asContract _ es b => allArgs q es && b.all q
-  | .restrict o _ es b => o.all q && allArgs q es && b.all q
-def allArgs (q : Op → Bool) : List Expr → Bool
-  | [] => true
-  | e :: es => e.all q && allArgs q es
-end
-
-/-- `q` holds for every built-in that a function of the world uses, given the contract it is in. -/
-def World.allOps (w : World) (q : Principal → Op → Bool) : Bool := w.all fun c => c.fns.all fun f => f.2.body.all (q c.id)
-
 /-- The same for the built-ins that `q` accepts. A property of the contracts' own storage may need that each is used as declared. -/
 structure KeptIf (q : Principal → Op → Bool) (P : State → Prop) : Prop where
   op : ∀ ctx o vs s, q ctx.self o = true → P s → (evalOp ctx o vs s).Leaves P

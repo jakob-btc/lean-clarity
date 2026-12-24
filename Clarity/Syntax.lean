@@ -337,4 +337,43 @@ def World.fit (w : World) (t : TraitId) (p : Principal) (f : String) : Fit :=
         if Shape.takesAll fd.types asked = true then .fits result else .differs
       | _, _ => .differs
 
+/-! ## Do contracts use their storage as declared? -/
+
+mutual
+/-- `q` holds for every built-in in the expression. -/
+def Expr.all (q : Op → Bool) : Expr → Bool
+  | .lit _ | .var _ => true
+  | .let1 _ a b | .seq a b | .unwrapE a b | .unwrapErrE a b | .fold _ a b => a.all q && b.all q
+  | .ite a b c | .matchOpt a _ b c | .matchRes a _ b _ c => a.all q && b.all q && c.all q
+  | .ret a | .tryE a | .asSelf a | .filter _ a => a.all q
+  | .op o es => q o && allArgs q es
+  | .tuple _ es | .call _ es | .callContract _ _ es | .callTrait _ _ _ es | .map _ es => allArgs q es
+  | .asContract _ es b => allArgs q es && b.all q
+  | .restrict o _ es b => o.all q && allArgs q es && b.all q
+def allArgs (q : Op → Bool) : List Expr → Bool
+  | [] => true
+  | e :: es => e.all q && allArgs q es
+end
+
+/-- `q` holds for every built-in that a function of the world uses, given the contract it is in. -/
+def World.allOps (w : World) (q : Principal → Op → Bool) : Bool := w.all fun c => c.fns.all fun f => f.2.body.all (q c.id)
+
+def World.varType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.vars n)
+/-- Of the keys and of the values. -/
+def World.mapType (w : World) (p : Principal) (n : String) : Option (Shape × Shape) := (w.contract p).bind (lookup ·.decls.maps n)
+def World.nftType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.nfts n)
+
+/-- Does contract `p` use its storage with the types it declared? -/
+def World.opAsDeclared (w : World) (p : Principal) : Op → Bool
+  | .varSet n t => decide (w.varType p n = some t)
+  | .mapSet n k v | .mapInsert n k v => decide (w.mapType p n = some (k, v))
+  | .nftMint n t | .nftTransfer n t => decide (w.nftType p n = some t)
+  | _ => true
+
+/-- Every contract uses its storage as declared, deployment sets every data variable, and no two contracts have the same address and
+name. The parser and `clarity_world` see to all three. -/
+def World.asDeclared (w : World) : Bool :=
+  w.allOps w.opAsDeclared && decide (w.map (·.id)).Nodup && w.all fun c => c.init.all (·.2.all (w.opAsDeclared c.id)) &&
+    c.decls.vars.all fun v => c.init.any (·.1 == some v.1)
+
 end Clarity
