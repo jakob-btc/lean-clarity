@@ -38,11 +38,11 @@ structure ChangedOnly (cells : List Cell) (s s' : State) : Prop where
 
 /-- The cells a built-in can write when contract `self` runs it. -/
 def Op.writes (self : Principal) : Op → List Cell
-  | .varSet n => [.var self n]
-  | .mapSet n | .mapInsert n | .mapDelete n => [.map self n]
+  | .varSet n _ => [.var self n]
+  | .mapSet n .. | .mapInsert n .. | .mapDelete n _ => [.map self n]
   | .ftTransfer t => [.ft self t]
   | .ftMint t _ | .ftBurn t => [.ft self t, .supply self t]
-  | .nftMint t | .nftTransfer t | .nftBurn t => [.nft self t]
+  | .nftMint t _ | .nftTransfer t _ | .nftBurn t _ => [.nft self t]
   | .stxTransfer | .stxBurn => [.stx]
   | _ => []
 
@@ -647,6 +647,8 @@ theorem callN_leaves {w : World} {l : Limits} {R : State → State → Prop} (hR
       · split
         · trivial
         · rename_i env henv
+          split
+          case isFalse => exact hR.refl
           have hb := hf fd hfd (bindParams_length henv)
           cases n with
           | zero => exact absurd hb Bool.false_ne_true

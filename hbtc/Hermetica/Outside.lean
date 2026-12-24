@@ -46,8 +46,6 @@ set_option hygiene false in
 /-- The rest of a transfer of `p`'s coins, `p` being the sender or caller: stop, or move them. -/
 macro "move_coins" : tactic => `(tactic| (
   subst p
-  cases a <;> try (clar_step; done)
-  cases q <;> try (clar_step; done)
   clar_run <;> first 
     | exact h0
     | exact hr
@@ -78,6 +76,9 @@ theorem sbtc_transfer_outside (d : Nat) (inter : Bool) (ctx : Ctx) (args : List 
   simp only [clar_find] at *
   rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> try (clar_step; done)
   clar_step
+  clar_args h
+  obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, -⟩ := h
+  clar_step
   split
   · move_coins
   · clar_step
@@ -99,7 +100,7 @@ macro "check_then_move" : tactic => `(tactic| (
     | bool b =>
       cases b <;> clar_step [hb]
       · move_coins
-      · have hy := check_unchanged d (callee false ⟨u, v, token⟩ token) [p, q] s
+      · have hy := check_unchanged d (callee false ⟨u, v, token⟩ token) [.principal p, .principal q] s
         simp only [clar_find] at hy
         generalize callN hbtc _ _ _ _ "check-is-not-full-two" _ _ = y at hy ⊢
         rcases y with ⟨w, t⟩ | ⟨w, t⟩ | ⟨w, t⟩ | w <;> try simp only [Out.leaves_ok, Out.leaves_ret, Out.leaves_abort] at hy
@@ -120,6 +121,9 @@ theorem hbtc_transfer_outside (d : Nat) (inter : Bool) (ctx : Ctx) (args : List 
   have h0 := hr
   simp only [clar_find] at *
   rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> try (clar_step; done)
+  clar_step
+  clar_args h
+  obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, -⟩ := h
   clar_step
   split
   · check_then_move
@@ -143,7 +147,7 @@ theorem outside_checked : (table.all fun r => r.contract == vault || r.fns.all f
   decide +kernel
 
 theorem gated_fails {p : Principal} {f : String} (hf : (p, f) ∈ gated) (d : Nat) (sender caller : Principal) (args : List Value) (s : State)
-    (h : RolesOk s) (hn : ¬ Role.protocol.holds s caller) :
+    (h : Typed s) (hn : ¬ Role.protocol.holds s caller) :
     (contractCall hbtc d sender caller p f args s).Leaves (· = s) := by
   have key : (gated.all fun g => guardedBy hbtc g.1 g.2 Role.protocol.check &&
       (hbtc.find g.1 g.2).all (·.kind == .pub)) = true := by decide +kernel
@@ -156,7 +160,7 @@ theorem gated_fails {p : Principal} {f : String} (hf : (p, f) ∈ gated) (d : Na
 
 /-- **Nobody else can touch the vault's coins or claims.** -/
 theorem outside {r : Row} (hr : r ∈ table) (hv : r.contract ≠ vault) {f : String} (hf : f ∈ r.fns) (d : Nat)
-    (sender caller : Principal) (hs : sender ≠ vault) (hc : caller ≠ vault) (args : List Value) (s : State) (h : RolesOk s)
+    (sender caller : Principal) (hs : sender ≠ vault) (hc : caller ≠ vault) (args : List Value) (s : State) (h : Typed s)
     (hn : (r.contract, f) ∈ gated → ¬ Role.protocol.holds s caller) :
     (contractCall hbtc d sender caller r.contract f args s).Leaves (VaultKept s) := by
   have := List.all_eq_true.1 outside_checked r hr

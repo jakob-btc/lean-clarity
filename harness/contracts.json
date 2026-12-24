@@ -21,6 +21,8 @@
   ["chain-v2", "harness/chain-v2.clar", 2],
   ["chain-v1", "harness/chain-v1.clar", 1],
   ["keys", "harness/keys.clar", 4],
+  ["types-other", "harness/types-other.clar", 4],
+  ["types", "harness/types.clar", 4],
   ["newest-5", "harness/newest-5.clar", 5],
   ["newest-6", "harness/newest.clar", 6],
   ["newest", "harness/newest.clar", 7]

@@ -4,8 +4,8 @@ import Hermetica.Contracts
 # What a well-formed hBTC state is, and how to read it
 
 `Typed` is the only assumption the theorems make about storage: each variable and map entry holds a
-value of its declared type. Clarity's type checker guarantees this on chain. No theorem assumes
-anything about the amounts.
+value of its declared type. It holds once the contracts are deployed, and no call can change it (`Typed.call`). No theorem
+assumes anything about the amounts.
 -/
 namespace Hermetica
 open Clarity
@@ -77,8 +77,10 @@ def AssetsTyped (m : MapStore) : Prop :=
 
 def uintVars : List String := ["total-assets", "pending-fees", "pending-rf", "mgmt-fee", "perf-fee", "exit-fee",
   "express-fee", "reserve-rate", "max-reward", "max-deviation", "max-slippage", "update-window", "last-log-ts",
-  "deposit-cap", "min-deposit"]
-def boolVars : List String := ["vault-enabled", "transfer-enabled", "reward-enabled", "deposit-enabled"]
+  "deposit-cap", "min-deposit", "claim-id", "min-redeem", "cooldown", "express-cooldown", "express-limit", "express-window",
+  "current-express-limit", "last-express-ts"]
+def boolVars : List String := ["vault-enabled", "transfer-enabled", "reward-enabled", "deposit-enabled", "redeem-enabled",
+  "request-redeem-enabled", "express-enabled", "express-limit-enabled"]
 
 /-- A withdrawal claim, as the vault records it. Price, assets and fee are set when it is funded. -/
 structure Claim where
@@ -115,49 +117,125 @@ def BlacklistTyped (m : MapStore) : Prop :=
   ∀ k, m blacklist "blacklist" k = none ∨
     ∃ f b, m blacklist "blacklist" k = some (.tuple [("full", .bool f), ("soft", .bool b)])
 
-structure Typed (s : State) : Prop where
-  uints : ∀ n ∈ uintVars, ∃ x, s.var accounts n = some (.uint x)
-  bools : ∀ n ∈ boolVars, ∃ b, s.var accounts n = some (.bool b)
-  enabled : ∃ b, s.var hq "protocol-enabled" = some (.bool b)
-  roles : RolesTyped s.map
-  assets : AssetsTyped s.map
-  claims : ClaimsTyped s.map
-  soft : ∃ b, s.var blacklist "soft-blacklist-enabled" = some (.bool b)
-  full : ∃ b, s.var blacklist "full-blacklist-enabled" = some (.bool b)
-  listed : BlacklistTyped s.map
+/-- sBTC's count of withdrawals is a number. -/
+def Counts (s : State) : Prop := ∃ n, s.var SbtcRegistry.contract.id "last-withdrawal-request-id" = some (.uint n)
 
-theorem Typed.congr {s s' : State} (h : Typed s) (hv : s'.var = s.var) (hm : s'.map = s.map) : Typed s' :=
-  ⟨hv ▸ h.uints, hv ▸ h.bools, hv ▸ h.enabled, hm ▸ h.roles, hm ▸ h.assets, hm ▸ h.claims, hv ▸ h.soft, hv ▸ h.full, hm ▸ h.listed⟩
+/-- Storage holds values of the types that the contracts declare. -/
+def Typed (s : State) : Prop := hbtc.Typed s
 
-/-- Writing a number to an accounting variable keeps the state well-formed. -/
-theorem Typed.set {s : State} (h : Typed s) (n : String) (x : Nat) (hn : n ∉ boolVars) :
-    Typed (s.setVar accounts n (.uint x)) := by
-  refine ⟨fun m hm => ?_, fun m hm => ?_, ?_, h.roles, h.assets, h.claims, ?_, ?_, h.listed⟩
-  · by_cases e : m = n
-    · exact ⟨x, by simp [State.setVar, e]⟩
-    · simpa [State.setVar, e] using h.uints m hm
-  · have e : m ≠ n := fun e => hn (e ▸ hm)
-    simpa [State.setVar, e] using h.bools m hm
-  · have e : hq ≠ accounts := by decide
-    simpa [State.setVar, e] using h.enabled
-  · have e : blacklist ≠ accounts := by decide
-    simpa [State.setVar, e] using h.soft
-  · have e : blacklist ≠ accounts := by decide
-    simpa [State.setVar, e] using h.full
+theorem uint_type : ∀ n ∈ uintVars, hbtc.varType accounts n = some .uint := by decide +kernel
+theorem bool_type : ∀ n ∈ boolVars, hbtc.varType accounts n = some .bool := by decide +kernel
+/-- These contracts declare no NFTs. -/
+theorem no_nfts (p : Principal) (n : String) : hbtc.nftType p n = none := by
+  cases h : hbtc.contract p with
+  | none => simp [World.nftType, h]
+  | some c =>
+    have := List.all_eq_true.1 (show (hbtc.all fun c => c.decls.nfts.isEmpty) = true by decide +kernel) c (World.contract_some h).1
+    simp [World.nftType, h, List.isEmpty_iff.1 this, lookup]
+abbrev claimType : Shape := .field "assets" (.opt .uint) (.field "fee" (.opt .uint) (.field "fee-bps" .uint (.field "is-express" .bool
+  (.field "share-price" (.opt .uint) (.field "shares" .uint (.field "ts" .uint (.field "user" .principal .nil)))))))
+theorem claim_type : hbtc.mapType vault "claims" = some (.field "claim-id" .uint .nil, claimType) := by decide +kernel
 
-/-- So does recording a claim. -/
-theorem Typed.setClaim {s : State} (h : Typed s) (k : Value) (c : Claim) :
-    Typed (s.setMap vault "claims" k (some c.value)) := by
-  have e1 : hq ≠ vault := by decide
-  have e2 : accounts ≠ vault := by decide
-  have e3 : blacklist ≠ vault := by decide
-  refine ⟨h.uints, h.bools, h.enabled, fun k' => ?_, fun k' => ?_, fun k' => ?_, h.soft, h.full, fun k' => ?_⟩
-  · simpa [State.setMap, e1] using h.roles k'
-  · simpa [State.setMap, e2] using h.assets k'
-  · by_cases e : k' = k
-    · exact .inr ⟨c, by simp [State.setMap, e]⟩
-    · simpa [State.setMap, e] using h.claims k'
-  · simpa [State.setMap, e3] using h.listed k'
+namespace Typed
+variable {s s' : State} (h : Typed s)
+include h
+
+/-! What this says of each variable and map that the proofs read. -/
+
+theorem uint {c : Principal} {n : String} (t : hbtc.varType c n = some .uint) : ∃ x, s.var c n = some (.uint x) := by
+  obtain ⟨v, hv, ht⟩ := World.Typed.var h c n t
+  obtain ⟨x, rfl⟩ := Shape.holds_uint.1 ht; exact ⟨x, hv⟩
+theorem bool {c : Principal} {n : String} (t : hbtc.varType c n = some .bool) : ∃ b, s.var c n = some (.bool b) := by
+  obtain ⟨v, hv, ht⟩ := World.Typed.var h c n t
+  obtain ⟨x, rfl⟩ := Shape.holds_bool.1 ht; exact ⟨x, hv⟩
+
+theorem uints : ∀ n ∈ uintVars, ∃ x, s.var accounts n = some (.uint x) := fun n hn => h.uint (uint_type n hn)
+theorem bools : ∀ n ∈ boolVars, ∃ b, s.var accounts n = some (.bool b) := fun n hn => h.bool (bool_type n hn)
+theorem enabled : ∃ b, s.var hq "protocol-enabled" = some (.bool b) := h.bool (by decide +kernel)
+theorem soft : ∃ b, s.var blacklist "soft-blacklist-enabled" = some (.bool b) := h.bool (by decide +kernel)
+theorem full : ∃ b, s.var blacklist "full-blacklist-enabled" = some (.bool b) := h.bool (by decide +kernel)
+theorem tokenList : ∃ b, s.var token "blacklist-enabled" = some (.bool b) := h.bool (by decide +kernel)
+theorem counts : Counts s := h.uint (by decide +kernel)
+
+set_option hygiene false in
+/-- An entry of a map with this type is as `simp` finds it. -/
+local macro "entry " c:term:max n:str : tactic => `(tactic| (
+  intro k
+  refine (World.Typed.toFits h |>.map $c $n rfl k).imp_right fun ⟨v, hv, ht⟩ => ?_
+  simp only [clar_typed] at ht))
+
+theorem roles : RolesTyped s.map := by
+  entry hq "roles"; obtain ⟨_, _, rfl, ⟨b, rfl⟩, h⟩ := ht; cases h; exact ⟨b, hv⟩
+theorem blacklisters : ∀ k, s.map blacklist "blacklister" k = none ∨
+    ∃ b, s.map blacklist "blacklister" k = some (.tuple [("active", .bool b)]) := by
+  entry blacklist "blacklister"; obtain ⟨_, _, rfl, ⟨b, rfl⟩, h⟩ := ht; cases h; exact ⟨b, hv⟩
+theorem cooldowns : ∀ k, s.map accounts "custom-cooldown" k = none ∨
+    ∃ x, s.map accounts "custom-cooldown" k = some (.tuple [("cooldown", .uint x)]) := by
+  entry accounts "custom-cooldown"; obtain ⟨_, _, rfl, ⟨b, rfl⟩, h⟩ := ht; cases h; exact ⟨b, hv⟩
+theorem exitFees : ∀ k, s.map accounts "custom-exit-fee" k = none ∨
+    ∃ x, s.map accounts "custom-exit-fee" k = some (.tuple [("exit-fee", .uint x)]) := by
+  entry accounts "custom-exit-fee"; obtain ⟨_, _, rfl, ⟨b, rfl⟩, h⟩ := ht; cases h; exact ⟨b, hv⟩
+theorem listed : BlacklistTyped s.map := by
+  entry blacklist "blacklist"; obtain ⟨_, _, rfl, ⟨f, rfl⟩, _, _, h, ⟨b, rfl⟩, h'⟩ := ht
+  cases h; cases h'; exact ⟨f, b, hv⟩
+theorem assets : AssetsTyped s.map := by
+  entry accounts "assets"
+  obtain ⟨_, _, rfl, ⟨a, rfl⟩, _, _, h1, ⟨st, rfl⟩, _, _, h2, ⟨slip, rfl⟩, _, _, h3, ⟨feed, rfl, -⟩, _, _, h4, ⟨base, rfl⟩, h5⟩ := ht
+  cases h1; cases h2; cases h3; cases h4; cases h5; exact ⟨a, st, slip, feed, base, hv⟩
+theorem claims : ClaimsTyped s.map := by
+  intro k
+  refine (World.Typed.toFits h |>.map vault "claims" claim_type k).imp_right fun ⟨v, hv, ht⟩ => ?_
+  have num {x : Value} (h : x = .none ∨ ∃ y, x = .some y ∧ ∃ n, y = .uint n) : ∃ o, x = optUint o := by
+    
+    rcases h with rfl | ⟨_, rfl, n, rfl⟩
+    · exact ⟨none, rfl⟩
+    · exact ⟨some n, rfl⟩
+  simp only [clar_typed] at ht
+  obtain ⟨_, _, rfl, a, _, _, h1, f, _, _, h2, ⟨bps, rfl⟩, _, _, h3, ⟨ex, rfl⟩, _, _, h4, p, _, _, h5, ⟨sh, rfl⟩, _, _, h6, ⟨ts, rfl⟩,
+    _, _, h7, ⟨u, rfl⟩, h8⟩ := ht
+  cases h1; cases h2; cases h3; cases h4; cases h5; cases h6; cases h7; cases h8
+  obtain ⟨a', rfl⟩ := num a; obtain ⟨f', rfl⟩ := num f; obtain ⟨p', rfl⟩ := num p
+  exact ⟨⟨u, sh, p', a', f', bps, ts, ex⟩, hv⟩
+
+/-! And what keeps it, within a function. That a whole call does is `World.Typed.call`. -/
+
+theorem call (d : Nat) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) : (callN hbtc d true ctx p f args s).Leaves Typed :=
+  World.Typed.call hbtc.declared h d ctx p f args
+theorem congr (hv : s'.var = s.var) (hm : s'.map = s.map) : Typed s' :=
+  ⟨⟨by rw [hv]; exact h.vars, by rw [hm]; exact h.maps, fun p n t i o ht _ => by rw [no_nfts] at ht; cases ht⟩, by rw [hv]; exact World.Typed.set h⟩
+theorem set (n : String) (x : Nat) (hn : n ∈ uintVars) : Typed (s.setVar accounts n (.uint x)) :=
+  World.Typed.setVar h fun t ht => by rw [uint_type n hn] at ht; cases ht; rfl
+theorem setBool {c : Principal} {n : String} (b : Bool) (hn : hbtc.varType c n = some .bool) : Typed (s.setVar c n (.bool b)) :=
+  World.Typed.setVar h fun t ht => by rw [hn] at ht; cases ht; rfl
+theorem setClaim (id : Nat) (c : Claim) : Typed (s.setMap vault "claims" (claimKey id) (some c.value)) :=
+  World.Typed.setMap h fun t u v ht hv => by
+    rw [claim_type] at ht; cases ht; cases hv
+    obtain ⟨u, sh, p, a, f, bps, ts, ex⟩ := c
+    cases p <;> cases a <;> cases f <;> exact ⟨rfl, rfl⟩
+theorem dropClaim (k : Value) : Typed (s.setMap vault "claims" k none) := World.Typed.setMap h fun _ _ _ _ hv => by cases hv
+end Typed
+
+/-- The contracts as deployed, with nothing in storage before. -/
+def deployed : State := match hbtc.deployAll 64 hbtc Parse.emptyState with
+  | .ok _ s => s
+  | _ => Parse.emptyState
+
+theorem deployed_typed : Typed deployed := by
+  unfold deployed; split
+  · exact World.typed_deployed hbtc.declared World.Fits.empty ‹_›
+  · rename_i h
+    have ok : (match hbtc.deployAll 64 hbtc Parse.emptyState with | .ok .. => true | _ => false) = true := by decide +kernel
+    split at ok
+    · exact absurd ‹_› (h _ _)
+    · cases ok
+
+/-- Nobody has a claim yet. Both sides are the same once computed, and the kernel alone checks that: it is much faster at running a
+deployment. -/
+theorem deployed_claims (k : Value) : deployed.map vault "claims" k = none := by
+  run_tac Lean.Elab.Tactic.liftMetaTactic fun g => do
+    let some (_, _, b) := (← g.getType).eq? | Lean.throwError "not an equation"
+    g.assign (← Lean.Meta.mkEqRefl b)
+    return []
 
 /-- A numeric variable reads as its number. -/
 theorem Typed.num {s : State} (h : Typed s) {n : String} (hn : n ∈ uintVars) :

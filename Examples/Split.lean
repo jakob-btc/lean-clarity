@@ -38,11 +38,10 @@ theorem transfer_trusted : outsideBank.Trust world BankKept := by
   have hc : (callee inter ctx coin).sender = ctx.sender := by unfold callee; split <;> rfl
   simp only [clar_find] at *
   rcases args with _ | ⟨a, _ | ⟨src, _ | ⟨dst, _ | ⟨_, _⟩⟩⟩⟩ <;> clar_step [hs, hc]
-  split
-  · subst_vars
-    cases a <;> cases dst <;> (try (clar_step; done)) <;> clar_run [hs, hc] <;>
-      first | exact hr | (simp only [BankKept, coins, clar_find, State.move, State.setFt, hu]; repeat' split) <;> simp_all <;> omega
-  · clar_step; exact hr
+  clar_args h
+  obtain ⟨⟨a, rfl⟩, ⟨src, rfl⟩, ⟨dst, rfl⟩⟩ := h
+  clar_run [hs, hc] <;>
+    first | exact hr | (simp only [BankKept, coins, clar_find, State.move, State.setFt]; repeat' split) <;> simp_all <;> omega
 
 /-- **Paying two people never takes the bank's coins**, whoever calls it, unless that is the bank. -/
 theorem pay_two_keeps (d : Nat) (ctx : Ctx) (ho : ctx.Outside [bank]) (args : List Value) (s : State) :

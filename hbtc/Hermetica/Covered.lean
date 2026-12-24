@@ -204,12 +204,11 @@ theorem PaidOutClaim.gone {s t : State} {id a f : Nat} {c : Claim} (p : PaidOutC
 
 /-! ## Paying out -/
 
-theorem redeem_enabled (d : Nat) (ctx : Ctx) (s : State) (h : VaultTyped s) :
+theorem redeem_enabled (d : Nat) (ctx : Ctx) (s : State) (h : Typed s) :
     (callN hbtc (d + 4) true ctx accounts "check-is-redeem-enabled" [] s).Sat fun v s' =>
       s' = s ∧ (v = .ok (.bool true) ∨ ∃ e, v = .err e) := by
-  have hb := h.base
   simp only [clar_find]
-  clar_run [h, hb]
+  clar_run [h]
   all_goals first | exact ⟨rfl, .inl rfl⟩ | exact ⟨rfl, .inr ⟨_, rfl⟩⟩
 
 clar_stop "state-hbtc-v1.check-is-redeem-enabled"
@@ -226,7 +225,7 @@ macro "enabled_check" : tactic => `(tactic| (
   clar_step))
 
 /-- **Property 12.** `redeem`: if it succeeds, the claim's user and the fee collector are paid, once. Anyone may call it. -/
-theorem redeem (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : VaultTyped s) (hc : ClaimsCovered s) (inter : Bool) (hi : inter = true ∨ ctx.self = vault) :
+theorem redeem (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : Typed s) (hc : ClaimsCovered s) (inter : Bool) (hi : inter = true ∨ ctx.self = vault) :
     (callN hbtc (d + 8) inter ctx vault "redeem" [.uint id] s).Sat fun r s' =>
       (∃ c a f, r = .ok (.uint (a - f)) ∧ PaidOutClaim s id c a f s') ∨ (∃ e, r = .err e) ∧ s' = s := by
   have run : ∀ u v, (callN hbtc (d + 8) false ⟨u, v, vault⟩ vault "redeem" [.uint id] s).Sat fun r s' =>
@@ -253,9 +252,9 @@ inductive RedeemRun : State → List Nat → List Value → State → Prop
       RedeemRun s (id :: ids) (.ok (.uint (a - f)) :: rs) s'
   | refused {s s' id ids rs e} : ClaimsCovered s → RedeemRun s ids rs s' → RedeemRun s (id :: ids) (.err e :: rs) s'
 
-theorem redeem_iters (d : Nat) (u v : Principal) (ids : List Nat) : ∀ (s : State), VaultTyped s → ClaimsCovered s →
+theorem redeem_iters (d : Nat) (u v : Principal) (ids : List Nat) : ∀ (s : State), Typed s → ClaimsCovered s →
     (∃ rs s', mapVals (callN hbtc (d + 6)) ⟨u, v, vault⟩ "redeem-internal" (ids.map fun i => [.uint i]) s = .ok rs s' ∧
-      RedeemRun s ids rs s' ∧ VaultTyped s' ∧ ClaimsCovered s') ∨
+      RedeemRun s ids rs s' ∧ Typed s' ∧ ClaimsCovered s') ∨
     ∃ e s', mapVals (callN hbtc (d + 6)) ⟨u, v, vault⟩ "redeem-internal" (ids.map fun i => [.uint i]) s = .abort e s' := by
   induction ids with
   | nil => exact fun s h hc => .inl ⟨[], s, rfl, .done s, h, hc⟩
@@ -280,20 +279,18 @@ theorem RedeemRun.gone {s t : State} {ids : List Nat} {rs : List Value} {i : Nat
   | refused _ _ ih => exact ih h
 
 /-- **Property 7.** `redeem-many` either stops before it starts, or gives each entry its own result. -/
-theorem redeem_many (d : Nat) (ctx : Ctx) (ids : List Nat) (s : State) (h : VaultTyped s) (hc : ClaimsCovered s) :
+theorem redeem_many (d : Nat) (ctx : Ctx) (ids : List Nat) (s : State) (h : Typed s) (hc : ClaimsCovered s) :
     (callN hbtc (d + 8) true ctx vault "redeem-many" [.list (ids.map .uint)] s).Sat fun r s' =>
-      (∃ rs, r = .ok (.list rs) ∧ RedeemRun s ids rs s' ∧ VaultTyped s' ∧ ClaimsCovered s') ∨ (∃ e, r = .err e) ∧ s' = s := by
+      (∃ rs, r = .ok (.list rs) ∧ RedeemRun s ids rs s' ∧ Typed s' ∧ ClaimsCovered s') ∨ (∃ e, r = .err e) ∧ s' = s := by
   simp only [clar_find]
   clar_step
+  clar_args hi
   enabled_check
   have := redeem_iters (d + 1) ctx.sender ctx.self ids s1 h hc
   simp only [clar_find] at this
   rcases this with ⟨rs, s', e, r⟩ | ⟨e, s', e'⟩
   · clar_step [e]; exact .inl ⟨rs, rfl, r⟩
   · clar_step [e']
-
-/-- sBTC's count of withdrawals is a number, which Clarity guarantees. -/
-def Counts (s : State) : Prop := ∃ n, s.var SbtcRegistry.contract.id "last-withdrawal-request-id" = some (.uint n)
 
 /-- `user` hands `a` sats to sBTC to send to Bitcoin: they are locked, and nothing of the vault's changes. -/
 structure Withdrawn (s : State) (user : Principal) (a : Nat) (s' : State) : Prop where
@@ -304,12 +301,14 @@ structure Withdrawn (s : State) (user : Principal) (a : Nat) (s' : State) : Prop
   var : s'.var accounts = s.var accounts
   held : ∀ p, held s' p = held s p
 
-theorem withdraw (d : Nat) (ctx : Ctx) (a f : Nat) (b v : List Nat) (hv : v.length ≤ 1) (s : State) (hn : Counts s) :
+theorem withdraw (d : Nat) (ctx : Ctx) (a f : Nat) (b v : List Nat) (s : State) (hn : Counts s) :
     (callN hbtc (d + 6) true ctx SbtcWithdrawal.contract.id "initiate-withdrawal-request"
       [.uint a, .tuple [("hashbytes", .buff b), ("version", .buff v)], .uint f] s).Sat fun r s' =>
       (∃ n, r = .ok (.uint n) ∧ Withdrawn s ctx.sender (a + f) s') ∨ (∃ e, r = .err e) ∧ s' = s := by
   obtain ⟨n, hn⟩ := hn
   simp only [clar_find] at *
+  clar_step
+  clar_args hv
   clar_run [hn]
   all_goals try (exfalso; omega)
   all_goals first
@@ -331,12 +330,14 @@ theorem Claim.user_eq {a b : Claim} (h : a.value = b.value) : a.user = b.user :=
   exact h.2.2.2.2.2.2.2.1.2
 
 /-- **Property 12.** `redeem-peg-out`: only the claim's user can call it, and signs it. The payout goes on to Bitcoin. -/
-theorem redeem_peg_out (d : Nat) (ctx : Ctx) (id m : Nat) (b w : List Nat) (hw : w.length ≤ 1) (s : State) (h : VaultTyped s) (hc : ClaimsCovered s) (hn : Counts s) :
+theorem redeem_peg_out (d : Nat) (ctx : Ctx) (id m : Nat) (b w : List Nat) (s : State) (h : Typed s) (hc : ClaimsCovered s) :
     (callN hbtc (d + 9) true ctx vault "redeem-peg-out" [.uint id, .tuple [("hashbytes", .buff b), ("version", .buff w)], .uint m] s).Sat fun r s' =>
       (∃ c a f n t, r = .ok (.uint n) ∧ c.user = ctx.sender ∧ ctx.self = ctx.sender ∧ PaidOutClaim s id c a f t ∧
         Withdrawn t ctx.sender (a - f) s') ∨ (∃ e, r = .err e) ∧ s' = s := by
-  have hm := h.base.claims (claimKey id)
+  have hm := h.claims (claimKey id)
   simp only [clar_find, claimKey] at *
+  clar_step
+  clar_args ha
   rcases hm with hm | ⟨⟨user, sh, pr, as, fee, bps, ts, ex⟩, hm⟩
   · clar_step [hm]; exact .inr ⟨⟨_, rfl⟩, rfl⟩
   have hm' := hm
@@ -362,7 +363,7 @@ theorem redeem_peg_out (d : Nat) (ctx : Ctx) (id m : Nat) (b w : List Nat) (hw :
   rename_i h1 h2 h3
   clar_step [h3]
   generalize hx : callN hbtc _ _ _ _ "initiate-withdrawal-request" _ _ = x
-  rcases Out.Sat.use hx (withdraw _ _ _ _ _ _ hw _ (by rw [Counts]; simp only [State.log, p.var]; exact hn)) with
+  rcases Out.Sat.use hx (withdraw _ _ _ _ _ _ _ (by rw [Counts]; simp only [State.log, p.var]; exact h.counts)) with
     ⟨r, t2, rfl, ⟨n, rfl, q⟩ | ⟨⟨e, rfl⟩, rfl⟩⟩ | ⟨e, t2, rfl⟩ <;> clear hx <;> clar_step
   · rw [Nat.sub_add_cancel h3] at q
     exact .inl ⟨c, a, f, n, t, rfl, hu.trans h2.symm, h1.symm, p, ⟨q.enough, q.spent, q.locked, q.map, q.var, q.held⟩⟩
@@ -375,24 +376,24 @@ inductive PaidRun (user : Principal) : State → List Nat → Nat → State → 
       PaidRun user s (id :: ids) (a - f + n) s'
 
 theorem peg_err (d : Nat) (ctx : Ctx) (hs : ctx.self = vault) (e : Value) (ids : List Nat) : ∀ s : State,
-    (foldVals (callN hbtc (d + 7)) ctx "redeem-peg-out-iter" (ids.map .uint) (.err e) s) = .ok (.err e) s := by
+    (foldVals (callN hbtc (d + 7)) ctx "redeem-peg-out-iter" (ids.map .uint) (.err e) s).Sat fun r _ => ∃ e, r = .err e := by
   induction ids with
-  | nil => exact fun s => rfl
+  | nil => exact fun s => ⟨e, rfl⟩
   | cons id ids ih =>
     intro s
-    have : callN hbtc (d + 7) false ctx vault "redeem-peg-out-iter" [.uint id, .err e] s = .ok (.err e) s := by
-      simp only [clar_find]; clar_step
-    simp only [List.map_cons, foldVals, hs, this]
+    simp only [List.map_cons, foldVals, hs, clar_find]
+    clar_step
+    clar_args he
     exact ih s
 
-theorem peg_iters (d : Nat) (u v : Principal) (ids : List Nat) : ∀ (s : State) (n : Nat), VaultTyped s → ClaimsCovered s →
+theorem peg_iters (d : Nat) (u v : Principal) (ids : List Nat) : ∀ (s : State) (n : Nat), Typed s → ClaimsCovered s →
     (foldVals (callN hbtc (d + 7)) ⟨u, v, vault⟩ "redeem-peg-out-iter" (ids.map .uint) (.ok (.uint n)) s).Sat fun r s' =>
-      (∃ m, r = .ok (.uint (n + m)) ∧ PaidRun u s ids m s' ∧ VaultTyped s' ∧ ClaimsCovered s') ∨ ∃ e, r = .err e := by
+      (∃ m, r = .ok (.uint (n + m)) ∧ PaidRun u s ids m s' ∧ Typed s' ∧ ClaimsCovered s') ∨ ∃ e, r = .err e := by
   induction ids with
   | nil => exact fun s n h hc => .inl ⟨0, rfl, .done s, h, hc⟩
   | cons id ids ih =>
     intro s n h hc
-    have hm := h.base.claims (claimKey id)
+    have hm := h.claims (claimKey id)
     simp only [List.map_cons, foldVals]
     have step : (callN hbtc (d + 7) false ⟨u, v, vault⟩ vault "redeem-peg-out-iter" [.uint id, .ok (.uint n)] s).Sat fun r t =>
         (∃ c a f, r = .ok (.uint (n + (a - f))) ∧ c.user = u ∧ PaidOutClaim s id c a f t) ∨ ∃ e, r = .err e := by
@@ -421,7 +422,7 @@ theorem peg_iters (d : Nat) (u v : Principal) (ids : List Nat) : ∀ (s : State)
       rintro r s' (⟨m, rfl, a1, a2, a3⟩ | h)
       · exact .inl ⟨a - f + m, by rw [Nat.add_assoc], .paid p hu a1, a2, a3⟩
       · exact .inr h
-    · simp only [Out.bind]; rw [peg_err _ _ rfl]; exact .inr ⟨_, rfl⟩
+    · exact (peg_err _ _ rfl _ _ _).imp fun _ _ => .inr
     · trivial
 
 theorem PaidRun.var {u : Principal} {s s' : State} {ids : List Nat} {n : Nat} (r : PaidRun u s ids n s') : s'.var = s.var := by
@@ -435,13 +436,14 @@ theorem PaidRun.gone {u : Principal} {s t : State} {ids : List Nat} {n i : Nat} 
   | paid p _ _ ih => exact ih (h.dropped p.var p.map)
 
 /-- **Property 12** for several claims at once. All are the sender's, and either all are paid or none. -/
-theorem redeem_peg_out_many (d : Nat) (ctx : Ctx) (ids : List Nat) (m : Nat) (b w : List Nat) (hw : w.length ≤ 1) (s : State)
-    (h : VaultTyped s) (hc : ClaimsCovered s) (hn : Counts s) :
+theorem redeem_peg_out_many (d : Nat) (ctx : Ctx) (ids : List Nat) (m : Nat) (b w : List Nat) (s : State)
+    (h : Typed s) (hc : ClaimsCovered s) :
     (callN hbtc (d + 9) true ctx vault "redeem-peg-out-many" [.list (ids.map .uint), .tuple [("hashbytes", .buff b), ("version", .buff w)], .uint m] s).Sat fun r s' =>
-      (∃ a n t, r = .ok (.uint n) ∧ ids ≠ [] ∧ ctx.self = ctx.sender ∧ PaidRun ctx.sender s ids a t ∧ VaultTyped t ∧ ClaimsCovered t ∧
+      (∃ a n t, r = .ok (.uint n) ∧ ids ≠ [] ∧ ctx.self = ctx.sender ∧ PaidRun ctx.sender s ids a t ∧ Typed t ∧ ClaimsCovered t ∧
         Withdrawn t ctx.sender a s') ∨ (∃ e, r = .err e) ∧ s' = s := by
   simp only [clar_find]
   clar_step
+  clar_args ha
   split <;> clar_step
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
@@ -465,7 +467,7 @@ theorem redeem_peg_out_many (d : Nat) (ctx : Ctx) (ids : List Nat) (m : Nat) (b 
   rename_i h3
   clar_step [h3]
   generalize hx : callN hbtc _ _ _ _ "initiate-withdrawal-request" _ _ = x
-  rcases Out.Sat.use hx (withdraw _ _ _ _ _ _ hw _ (by rw [Counts]; simp only [State.log, p.var]; exact hn)) with
+  rcases Out.Sat.use hx (withdraw _ _ _ _ _ _ _ (by rw [Counts]; simp only [State.log, p.var]; exact h.counts)) with
     ⟨r, t2, rfl, ⟨n, rfl, q⟩ | ⟨⟨e, rfl⟩, rfl⟩⟩ | ⟨e, t2, rfl⟩ <;> clear hx <;> clar_step
   · rw [Nat.sub_add_cancel h3] at q
     exact .inl ⟨a, n, t, rfl, by rintro rfl; simp at h0, h1.symm, p, a1, a2, ⟨q.enough, q.spent, q.locked, q.map, q.var, q.held⟩⟩

@@ -23,22 +23,21 @@ structure Requested (s : State) (user : Principal) (n : Nat) (c : Claim) (s' : S
     else if c = token ∧ t = "hBTC" ∧ p = user then held s user - n else s.ft c t p
   supply : s'.supply = s.supply
   vars : OnlyChanged ["claim-id", "last-express-ts", "current-express-limit"] s s'
-  typed : VaultTyped s'
+  typed : Typed s'
 
 set_option hygiene false in
 macro "soft_check" : tactic => `(tactic| (
   generalize hx : callN hbtc _ _ _ _ "check-is-not-soft" _ _ = x
-  rcases Out.Sat.use hx (check_not_soft _ _ _ _ h.base) with ⟨w, s1, rfl, e1, rfl | ⟨e, rfl⟩⟩ | ⟨e, s1, rfl⟩ <;> clear hx
+  rcases Out.Sat.use hx (check_not_soft _ _ _ _ h) with ⟨w, s1, rfl, e1, rfl | ⟨e, rfl⟩⟩ | ⟨e, s1, rfl⟩ <;> clear hx
   rotate_left
   · clar_step; exact .inr ⟨⟨_, rfl⟩, by first | rfl | exact e1⟩
   · clar_step
   subst e1
   clar_step))
 
-theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h : VaultTyped s) :
+theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h : Typed s) :
     (callN hbtc (d + 12) true ctx vault "request-redeem" [.uint n, .bool x] s).Sat fun v s' =>
       (∃ c, v = .ok (.uint (num s "claim-id" + 1)) ∧ Requested s ctx.self n c s') ∨ (∃ e, v = .err e) ∧ s' = s := by
-  have hb := h.base
   simp only [clar_find]
   clar_step
   generalize hx : callN hbtc _ _ _ _ "get-redeem-state" _ _ = x
@@ -46,8 +45,8 @@ theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h
   rotate_left
   · clar_step
   subst e1
-  clar_step [h, hb]
-  split <;> clar_step [h, hb]
+  clar_step [h]
+  split <;> clar_step [h]
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   soft_check
@@ -56,12 +55,12 @@ theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h
   rotate_left
   · clar_step; exact .inr ⟨⟨_, rfl⟩, rfl⟩
   · clar_step
-  clar_step [ht, ht.base, checked]
-  split <;> clar_step [ht, ht.base, checked]
-  split <;> clar_step [ht, ht.base, checked]
+  clar_step [ht, checked]
+  split <;> clar_step [ht, checked]
+  split <;> clar_step [ht, checked]
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
-  split <;> clar_step [ht, ht.base, checked]
+  split <;> clar_step [ht, checked]
   have ht' := (ht.set "claim-id" (num t "claim-id" + 1) (by decide)).log
     (.tuple [("action", .ascii "increment-claim-id"), ("data", .tuple [("new", .uint (num t "claim-id" + 1)), ("old", .uint (num t "claim-id"))]),
       ("user", .principal vault)])
@@ -107,24 +106,23 @@ structure Cancelled (s : State) (id : Nat) (c : Claim) (s' : State) : Prop where
     else if c' = token ∧ t = "hBTC" ∧ p = vault then held s vault - c.shares else s.ft c' t p
   supply : s'.supply = s.supply
   var : s'.var = s.var
-  typed : VaultTyped s'
+  typed : Typed s'
 
 /-- Only the claim's user can cancel it, and only before it is funded. -/
-theorem cancel_redeem (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : VaultTyped s) :
+theorem cancel_redeem (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : Typed s) :
     (callN hbtc (d + 12) true ctx vault "cancel-redeem" [.uint id] s).Sat fun v s' =>
       (∃ c, v = .ok (.uint c.shares) ∧ c.user = ctx.self ∧ Cancelled s id c s') ∨ (∃ e, v = .err e) ∧ s' = s := by
-  have hb := h.base
-  have hc := hb.claims (claimKey id)
+  have hc := h.claims (claimKey id)
   simp only [clar_find, claimKey] at *
   rcases hc with hc | ⟨⟨user, sh, pr, as, fee, bps, ts, ex⟩, hc⟩
-  · clar_run [h, hb, hc]; exact .inr ⟨⟨_, rfl⟩, rfl⟩
+  · clar_run [h, hc]; exact .inr ⟨⟨_, rfl⟩, rfl⟩
   simp only [Claim.value] at hc
-  rcases as with _ | a <;> simp only [optUint] at hc <;> clar_step [h, hb, hc] <;> split <;> clar_step [h, hb, hc]
+  rcases as with _ | a <;> simp only [optUint] at hc <;> clar_step [h, hc] <;> split <;> clar_step [h, hc]
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
-  split <;> clar_step [h, hb, hc]
+  split <;> clar_step [h, hc]
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   soft_check
@@ -154,7 +152,7 @@ structure PaidOutClaim (s : State) (id : Nat) (c : Claim) (a f : Nat) (s' : Stat
   supply : s'.supply = s.supply
   var : s'.var = s.var
   time : s'.time = s.time
-  typed : VaultTyped s'
+  typed : Typed s'
 
 /-- Two payments out of `v`, of `n` to `u` and then `f` to `w`, added up. -/
 theorem two_payments {F G H : Principal → Nat} {v u w : Principal} {n f : Nat} (hu : u ≠ v) (hw : w ≠ v) (hn : n + f ≤ F v)
@@ -172,23 +170,22 @@ theorem two_payments {F G H : Principal → Nat} {v u w : Principal} {n f : Nat}
     · rw [ite_eq_right p2] at e ⊢; split at a <;> simp_all
 
 /-- If the vault's sBTC covers the claim, an error leaves everything as it was, although no transaction is undone. -/
-theorem redeem_internal (d : Nat) (u v : Principal) (id : Nat) (s : State) (h : VaultTyped s)
+theorem redeem_internal (d : Nat) (u v : Principal) (id : Nat) (s : State) (h : Typed s)
     (hcov : ∀ c a, HasClaim s.map id c → c.assets = some a → a ≤ spendable s vault) :
     (callN hbtc (d + 6) false ⟨u, v, vault⟩ vault "redeem-internal" [.uint id] s).Sat fun r s' =>
       (∃ c a f, r = .ok (.uint (a - f)) ∧ PaidOutClaim s id c a f s') ∨ (∃ e, r = .err e) ∧ s' = s := by
-  have hb := h.base
-  have hc := hb.claims (claimKey id)
+  have hc := h.claims (claimKey id)
   simp only [clar_find, claimKey] at *
   rcases hc with hc | ⟨⟨user, sh, pr, as, fee, bps, ts, ex⟩, hc⟩
-  · clar_run [h, hb, hc]; exact .inr ⟨⟨_, rfl⟩, rfl⟩
+  · clar_run [h, hc]; exact .inr ⟨⟨_, rfl⟩, rfl⟩
   have hcov := fun a => hcov _ a hc
   simp only [Claim.value] at hc
-  rcases as with _ | a <;> rcases fee with _ | f <;> simp only [optUint] at hc <;> clar_step [h, hb, hc]
+  rcases as with _ | a <;> rcases fee with _ | f <;> simp only [optUint] at hc <;> clar_step [h, hc]
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   have hcov : a ≤ spendable s vault := hcov a rfl
-  split <;> clar_step [h, hb, hc]
-  split <;> clar_step [h, hb, hc]
+  split <;> clar_step [h, hc]
+  split <;> clar_step [h, hc]
   rotate_left
   · exact .inr ⟨⟨_, rfl⟩, rfl⟩
   rename_i hfa hready

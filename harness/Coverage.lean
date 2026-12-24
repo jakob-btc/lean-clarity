@@ -32,7 +32,7 @@ partial def brief : Expr → String
   | .var n => n
   | .op (.get f) es => s!"(get {f}{args es})"
   | .op (.varGet n) _ => s!"(var-get {n})"
-  | .op (.mapGet n) es => s!"(map-get? {n}{args es})"
+  | .op (.mapGet n _) es => s!"(map-get? {n}{args es})"
   | .op o es => s!"({((reprStr o).replace "Clarity.Op." "")}{args es})"
   | .call f es => s!"({f}{args es})"
   | .callContract (.contract _ c) f es => s!"({c} {f}{args es})"
@@ -140,11 +140,11 @@ def opClass (o : Op) (args : List Value) (out : Out Value) : String :=
     | .get _, [x], _ => valueClass x
     | .unwrapPanic, [x], _ => valueClass x
     | .ftTransfer _, _, .err (.uint n) | .ftMint .., _, .err (.uint n) | .ftBurn _, _, .err (.uint n)
-    | .nftTransfer _, _, .err (.uint n) | .nftMint _, _, .err (.uint n) | .nftBurn _, _, .err (.uint n)
+    | .nftTransfer .., _, .err (.uint n) | .nftMint .., _, .err (.uint n) | .nftBurn .., _, .err (.uint n)
     | .stxTransfer, _, .err (.uint n) | .stxBurn, _, .err (.uint n) | .contractHash, _, .err (.uint n)
     | .pure .k1Recover, _, .err (.uint n) | .pure .bitcoinOutput, _, .err (.uint n)
     | .pure (.construct _), _, .err (.tuple (("error_code", .uint n) :: _)) => s!"err {n}"
-    | .mkSome, _, _ | .mkOk, _, _ | .mkErr, _, _ | .varGet _, _, _ | .varSet _, _, _ | .mapSet _, _, _ | .print, _, _
+    | .mkSome, _, _ | .mkOk, _, _ | .mkErr, _, _ | .varGet _, _, _ | .varSet .., _, _ | .mapSet .., _, _ | .print, _, _
     | .unwrapErrPanic, _, _ => "value"
     | _, _, _ => valueClass v
   | .abort .overflow _ => "overflow"
@@ -172,12 +172,13 @@ def opOutcomes : List (String × List String) :=
    ("mkSome", ["value"]), ("mkOk", ["value"]), ("mkErr", ["value"]), ("mkList", ["value"]),
    ("merge", ["value"]), ("print", ["value"]), ("get", ["value", "some", "none"]), ("defaultTo", ["some", "none"]),
    ("unwrapPanic", ["some", "ok", "panic on none", "panic on err"]), ("unwrapErrPanic", ["value", "panic on ok"]),
-   ("varGet", ["value"]), ("varSet", ["value"]), ("mapGet", ["some", "none"]), ("mapSet", ["value"]),
-   ("mapInsert", twoWay), ("mapDelete", twoWay), ("ftBalance", ["value"]), ("ftSupply", ["value"]),
+   ("varGet", ["value"]), ("varSet", ["value", "failed check"]), ("mapGet", ["some", "none", "failed check"]), ("mapSet", ["value", "failed check"]),
+   ("mapInsert", twoWay ++ ["failed check"]), ("mapDelete", twoWay ++ ["failed check"]), ("ftBalance", ["value"]), ("ftSupply", ["value"]),
    ("ftTransfer", ["ok", "err 1", "err 2", "err 3", "overflow"]), ("ftMint", ["ok", "err 1", "overflow", "over the maximum"]),
    ("ftBurn", ["ok", "err 1", "underflow", "overflow"]),
-   ("nftOwner", ["some", "none"]), ("nftMint", ["ok", "err 1"]), ("nftTransfer", ["ok", "err 1", "err 2", "err 3"]),
-   ("nftBurn", ["ok", "err 1", "err 3"]), ("stxBalance", ["value"]),
+   ("nftOwner", ["some", "none", "failed check"]), ("nftMint", ["ok", "err 1", "failed check"]),
+   ("nftTransfer", ["ok", "err 1", "err 2", "err 3", "failed check"]),
+   ("nftBurn", ["ok", "err 1", "err 3", "failed check"]), ("stxBalance", ["value"]),
    ("stxTransfer", ["ok", "err 1", "err 2", "err 3", "err 4", "overflow"]), ("stxBurn", ["ok", "err 1", "err 3", "err 4"]),
    ("txSender", ["value"]), ("contractCaller", ["value"]), ("currentContract", ["value"]), ("blockTime", ["value"]),
    ("stacksHeight", ["value"]), ("burnHeight", ["value"]), ("tenureHeight", ["value"]), ("isStandard", twoWay),
@@ -220,7 +221,9 @@ def callNoted (w : World) (sites : Array Site) : Nat → Caller
       if inter = true ∧ fd.kind = .priv then .stuck (.illTyped "private function") else
       match bindParams fd.params args with
       | none => .stuck (.illTyped "argument count")
-      | some env => closeCall fd.kind s (eval ⟨callNoted w sites d, w.fit⟩ (callee inter ctx p) env fd.body s)
+      | some env =>
+        if takes fd.types args = true then closeCall fd.kind s (eval ⟨callNoted w sites d, w.fit⟩ (callee inter ctx p) env fd.body s)
+        else .abort .check s
 
 /-- Functions that a list of functions can reach through calls to named contracts. -/
 partial def reach (w : World) (todo : List (Principal × String)) (done : List (Principal × String)) :

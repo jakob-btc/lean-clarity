@@ -39,12 +39,7 @@ def Role.holds (s : State) (p : Principal) : Role → Prop
   | .protocol => hasRole s.map 6 p = true
   | .blacklister => s.map blacklist "blacklister" (assetKey p) = some (.tuple [("active", .bool true)])
 
-/-- Role entries hold values of their declared type, which Clarity guarantees. -/
-structure RolesOk (s : State) : Prop where
-  roles : RolesTyped s.map
-  blacklisters : ∀ k, s.map blacklist "blacklister" k = none ∨ ∃ b, s.map blacklist "blacklister" k = some (.tuple [("active", .bool b)])
-
-theorem Role.refuses {s : State} (h : RolesOk s) (r : Role) (p : Principal) (hr : ¬ r.holds s p) :
+theorem Role.refuses {s : State} (h : Typed s) (r : Role) (p : Principal) (hr : ¬ r.holds s p) :
     Refuses hbtc r.check p s := by
   intro d inter ctx rest t hi ht
   have hm : t.map = s.map := funext fun c => funext fun n => ht.map c n (by simp)
@@ -75,7 +70,7 @@ theorem Role.refuses {s : State} (h : RolesOk s) (r : Role) (p : Principal) (hr 
   all_goals
     rcases d with _ | _ | _ | d <;> clar_step [hs, get_role, h1, hr] <;> first | trivial | exact .inr ⟨_, rfl⟩
 /-- The check for the caller and the recipient together, which the reserves use. -/
-theorem protocol_two_refuses {s : State} (h : RolesOk s) (p : Principal) (hr : ¬ Role.protocol.holds s p) :
+theorem protocol_two_refuses {s : State} (h : Typed s) (p : Principal) (hr : ¬ Role.protocol.holds s p) :
     Refuses hbtc (hq, "check-is-protocol-two") p s := by
   intro d inter ctx rest t hi ht
   have hm : t.map = s.map := funext fun c => funext fun n => ht.map c n (by simp)
@@ -88,7 +83,7 @@ theorem protocol_two_refuses {s : State} (h : RolesOk s) (p : Principal) (hr : �
   clear hm hi ht h
   rcases rest with _ | ⟨q, _ | ⟨_, _⟩⟩
   rotate_left
-  · rcases d with _ | _ | _ | _ | d <;> clar_step [hs, get_role, h1, hr] <;> first | trivial | exact .inr ⟨_, rfl⟩
+  · cases q <;> rcases d with _ | _ | _ | _ | d <;> clar_step [hs, get_role, h1, hr] <;> first | trivial | exact .inr ⟨_, rfl⟩
   all_goals rcases d with _ | d <;> clar_step [hs] <;> trivial
 
 /-- The source of `f` checks that its caller has role `r`, before it does anything but read. -/
@@ -232,7 +227,7 @@ theorem table_checked : (table.all fun r => r.fns.all fun f =>
 /-- **Property 8.** A call to any function in the table changes only what the table lists, however it ends. If it succeeds
 and the table names a role, its caller has that role. -/
 theorem access {r : Row} (hr : r ∈ table) {f : String} (hf : f ∈ r.fns) (d : Nat) (sender caller : Principal) (args : List Value)
-    (s : State) (h : RolesOk s) :
+    (s : State) (h : Typed s) :
     (contractCall hbtc d sender caller r.contract f args s).Keeps r.cells s ∧
       ∀ v s', contractCall hbtc d sender caller r.contract f args s = .ok (.ok v) s' →
         ∀ role, r.who = some role → role.holds s caller := by

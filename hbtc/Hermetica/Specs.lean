@@ -78,8 +78,10 @@ include h
 local macro "var_reads" : command => do
   let us := ["total-assets", "pending-fees", "pending-rf", "mgmt-fee", "perf-fee", "exit-fee",
     "express-fee", "reserve-rate", "max-reward", "max-deviation", "max-slippage", "update-window", "last-log-ts",
-    "deposit-cap", "min-deposit"]
-  let bs := ["vault-enabled", "transfer-enabled", "reward-enabled", "deposit-enabled"]
+    "deposit-cap", "min-deposit", "claim-id", "min-redeem", "cooldown", "express-cooldown", "express-limit", "express-window",
+    "current-express-limit", "last-express-ts"]
+  let bs := ["vault-enabled", "transfer-enabled", "reward-enabled", "deposit-enabled", "redeem-enabled", "request-redeem-enabled",
+    "express-enabled", "express-limit-enabled"]
   let a ← us.toArray.mapM fun n => do
     let l := Lean.Syntax.mkStrLit n
     `(@[clar_spec] theorem $(Lean.mkIdent (.mkSimple s!"read {n}")) :
@@ -99,6 +101,9 @@ var_reads
     some (.bool (flag s (.contract deployer "blacklist-v1") "soft-blacklist-enabled")) := flag_of h.soft
 @[clar_spec] theorem read_full : s.var (.contract deployer "blacklist-v1") "full-blacklist-enabled" =
     some (.bool (flag s (.contract deployer "blacklist-v1") "full-blacklist-enabled")) := flag_of h.full
+
+@[clar_spec] theorem read_token_list : s.var (.contract deployer "token-hbtc") "blacklist-enabled" =
+    some (.bool (flag s (.contract deployer "token-hbtc") "blacklist-enabled")) := flag_of h.tokenList
 
 /-- The deposit check of the blacklist. -/
 theorem check_not_soft :

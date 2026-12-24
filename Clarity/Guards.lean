@@ -275,7 +275,9 @@ theorem callN_closes (w : World) (d : Nat) : HandlerCloses (callN w d) := by
       · trivial
       · split
         · trivial
-        · rename_i fd _ _ _ _ _
+        · split
+          case isFalse => trivial
+          rename_i fd _ _ _ _ _ _
           generalize eval _ _ _ _ _ = r
           cases r <;> cases fd.kind <;> simp only [closeCall, finish] <;> first | trivial | (split <;> trivial)
 
@@ -434,7 +436,9 @@ theorem privateFails_run (hg : Refuses w g ctx.caller s0) : ∀ n, SubFails w ct
         · trivial
         · split
           · trivial
-          · rename_i env _
+          · split
+            case isFalse => trivial
+            rename_i env _ _
             have r : (eval ⟨callN w d, w.fit⟩ (callee false ctx ctx.self) env fd.body t).Fails :=
               fails_run hg (privateFails_run hg n) fd.body env t hf.2 ht
             revert r; rw [hf.1]
@@ -461,7 +465,9 @@ theorem callN_guarded' {w : World} {p : Principal} {f : String} {g : Fn} {closed
       · trivial
       · split
         · trivial
-        · rename_i env _
+        · split
+          case isFalse => trivial
+          rename_i env _ _
           have r : (eval ⟨callN w d, w.fit⟩ (callee true ctx p) env fd.body s).Fails :=
             fails_run (ctx := callee true ctx p) hg (privateFails_run (ctx := callee true ctx p) hg 5) fd.body env s hb .refl
           revert r; rw [hk]
@@ -490,7 +496,9 @@ theorem Out.Fails.unchanged {w : World} {d : Nat} {inter : Bool} {ctx : Ctx} {p 
       · exact fun _ => trivial
       · split
         · exact fun _ => trivial
-        · rw [h fd hfd]
+        · split
+          case isFalse => exact fun _ => rfl
+          rw [h fd hfd]
           generalize eval _ _ _ _ _ = r
           cases r with
           | ok v t | ret v t => cases v <;> first | exact fun _ => rfl | exact fun _ => trivial | (rintro (h | ⟨_, h⟩) <;> cases h)

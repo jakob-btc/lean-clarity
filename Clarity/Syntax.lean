@@ -129,14 +129,16 @@ inductive Op where
   -- options, responses, tuples, lists
   | mkSome | mkOk | mkErr | isSome | isNone | isOk | isErr | defaultTo | unwrapPanic | unwrapErrPanic
   | get (field : String) | merge | mkList | len | buffToUint
-  -- storage of the current contract
-  | varGet (name : String) | varSet (name : String)
-  | mapGet (name : String) | mapSet (name : String) | mapInsert (name : String) | mapDelete (name : String)
+  -- storage of the current contract, with the declared types that the VM checks when it runs
+  | varGet (name : String) | varSet (name : String) (type : Shape)
+  | mapGet (name : String) (key : Shape) | mapSet (name : String) (key value : Shape) | mapInsert (name : String) (key value : Shape)
+  | mapDelete (name : String) (key : Shape)
   -- fungible tokens of the current contract
   | ftBalance (token : String) | ftSupply (token : String)
   | ftTransfer (token : String) | ftMint (token : String) (cap : Option Nat) | ftBurn (token : String)
-  -- non-fungible tokens of the current contract
-  | nftOwner (token : String) | nftMint (token : String) | nftTransfer (token : String) | nftBurn (token : String)
+  -- non-fungible tokens of the current contract, with the type of their identifiers
+  | nftOwner (token : String) (id : Shape) | nftMint (token : String) (id : Shape) | nftTransfer (token : String) (id : Shape)
+  | nftBurn (token : String) (id : Shape)
   -- STX
   | stxBalance | stxTransfer | stxBurn
   -- context
@@ -206,6 +208,8 @@ deriving Repr, DecidableEq, Inhabited, Lean.ToExpr
 structure FnDef where
   kind : FnKind
   params : List String
+  /-- The declared types of the parameters. A built-in given to `map`, `fold` or `filter` has none. -/
+  types : List Shape
   body : Expr
 deriving Repr, Inhabited, Lean.ToExpr
 
@@ -230,13 +234,11 @@ deriving Repr, Inhabited, BEq, Lean.ToExpr
 
 /-- What a contract declares about types. -/
 structure Decls where
-  /-- The parameters of each function. -/
-  params : List (String × List Shape) := []
-  vars : List (String × Ty) := []
+  vars : List (String × Shape) := []
   /-- Key and value. -/
-  maps : List (String × Ty × Ty) := []
+  maps : List (String × Shape × Shape) := []
   /-- The identifiers of its non-fungible tokens. -/
-  nfts : List (String × Ty) := []
+  nfts : List (String × Shape) := []
   /-- The traits it defines: the parameters and result of each function. -/
   traits : List (String × List (String × List Shape × Shape)) := []
   /-- The traits it says it implements, with `impl-trait`. -/
@@ -249,7 +251,7 @@ structure Contract where
   /-- What deployment evaluates, in the VM's order: a data variable's initial value, with its name, or an
   expression at the top level, without one. -/
   init : List (Option String × Expr)
-  /-- Of these, a run depends only on the types of functions and on traits, for a call through a trait. -/
+  /-- Of these, a run depends on the traits, for a call through one, and a deployment on the types of data variables. -/
   decls : Decls := {}
 deriving Repr, Inhabited
 
@@ -332,9 +334,46 @@ def World.fit (w : World) (t : TraitId) (p : Principal) (f : String) : Fit :=
       match (lookup d.decls.traits t.2).bind (lookup · f), lookup c.fns f with
       | some (asked, result), some fd =>
         if fd.kind = .priv then .differs else
-        match lookup c.decls.params f with
-        | some params => if Shape.takesAll params asked = true then .fits result else .differs
-        | none => .unknown
+        if Shape.takesAll fd.types asked = true then .fits result else .differs
       | _, _ => .differs
+
+/-! ## Do contracts use their storage as declared? -/
+
+mutual
+/-- `q` holds for every built-in in the expression. -/
+def Expr.all (q : Op → Bool) : Expr → Bool
+  | .lit _ | .var _ => true
+  | .let1 _ a b | .seq a b | .unwrapE a b | .unwrapErrE a b | .fold _ a b => a.all q && b.all q
+  | .ite a b c | .matchOpt a _ b c | .matchRes a _ b _ c => a.all q && b.all q && c.all q
+  | .ret a | .tryE a | .asSelf a | .filter _ a => a.all q
+  | .op o es => q o && allArgs q es
+  | .tuple _ es | .call _ es | .callContract _ _ es | .callTrait _ _ _ es | .map _ es => allArgs q es
+  | .asContract _ es b => allArgs q es && b.all q
+  | .restrict o _ es b => o.all q && allArgs q es && b.all q
+def allArgs (q : Op → Bool) : List Expr → Bool
+  | [] => true
+  | e :: es => e.all q && allArgs q es
+end
+
+/-- `q` holds for every built-in that a function of the world uses, given the contract it is in. -/
+def World.allOps (w : World) (q : Principal → Op → Bool) : Bool := w.all fun c => c.fns.all fun f => f.2.body.all (q c.id)
+
+def World.varType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.vars n)
+/-- Of the keys and of the values. -/
+def World.mapType (w : World) (p : Principal) (n : String) : Option (Shape × Shape) := (w.contract p).bind (lookup ·.decls.maps n)
+def World.nftType (w : World) (p : Principal) (n : String) : Option Shape := (w.contract p).bind (lookup ·.decls.nfts n)
+
+/-- Does contract `p` use its storage with the types it declared? -/
+def World.opAsDeclared (w : World) (p : Principal) : Op → Bool
+  | .varSet n t => decide (w.varType p n = some t)
+  | .mapSet n k v | .mapInsert n k v => decide (w.mapType p n = some (k, v))
+  | .nftMint n t | .nftTransfer n t => decide (w.nftType p n = some t)
+  | _ => true
+
+/-- Every contract uses its storage as declared, deployment sets every data variable, and no two contracts have the same address and
+name. The parser and `clarity_world` see to all three. -/
+def World.asDeclared (w : World) : Bool :=
+  w.allOps w.opAsDeclared && decide (w.map (·.id)).Nodup && w.all fun c => c.init.all (·.2.all (w.opAsDeclared c.id)) &&
+    c.decls.vars.all fun v => c.init.any (·.1 == some v.1)
 
 end Clarity

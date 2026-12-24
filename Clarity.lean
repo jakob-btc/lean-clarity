@@ -4,6 +4,7 @@ import Clarity.Parse
 import Clarity.Load
 import Clarity.Proof
 import Clarity.Depth
+import Clarity.Typed
 import Clarity.Total
 import Clarity.Effects
 import Clarity.Guards

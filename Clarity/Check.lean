@@ -186,20 +186,20 @@ def op (d : Decls) (o : Op) (ts : List Ty) : M Ty := do
   | .mkList, _ => return .list (← Ty.mergeAll ts)
   | .len, _ | .buffToUint, _ | .ftBalance _, _ | .ftSupply _, _ | .stxBalance, _ | .blockTime, _ | .stacksHeight, _
   | .burnHeight, _ | .tenureHeight, _ => return .uint
-  | .varGet n, _ => declared d.vars "data variable" n
-  | .varSet n, _ => do discard (Ty.merge (← declared d.vars "data variable" n) first); return .bool
-  | .mapGet n, _ => do
+  | .varGet n, _ => return (← declared d.vars "data variable" n).ty
+  | .varSet n _, _ => do discard (Ty.merge (← declared d.vars "data variable" n).ty first); return .bool
+  | .mapGet n _, _ => do
     let (k, v) ← declared d.maps "map" n
-    discard (Ty.merge k first); return .opt v
-  | .mapSet n, [a, b] | .mapInsert n, [a, b] => do
+    discard (Ty.merge k.ty first); return .opt v.ty
+  | .mapSet n .., [a, b] | .mapInsert n .., [a, b] => do
     let (k, v) ← declared d.maps "map" n
-    discard (Ty.merge k a); discard (Ty.merge v b); return .bool
-  | .mapDelete n, _ => do discard (Ty.merge (← declared d.maps "map" n).1 first); return .bool
-  | .nftMint n, _ | .nftTransfer n, _ | .nftBurn n, _ => do
-    discard (Ty.merge (← declared d.nfts "token" n) first); return .resp .bool .uint
+    discard (Ty.merge k.ty a); discard (Ty.merge v.ty b); return .bool
+  | .mapDelete n _, _ => do discard (Ty.merge (← declared d.maps "map" n).1.ty first); return .bool
+  | .nftMint n _, _ | .nftTransfer n _, _ | .nftBurn n _, _ => do
+    discard (Ty.merge (← declared d.nfts "token" n).ty first); return .resp .bool .uint
   | .ftTransfer _, _ | .ftMint .., _ | .ftBurn _, _ | .stxTransfer, _
   | .stxBurn, _ => return .resp .bool .uint
-  | .nftOwner n, _ => do discard (Ty.merge (← declared d.nfts "token" n) first); return .opt .principal
+  | .nftOwner n _, _ => do discard (Ty.merge (← declared d.nfts "token" n).ty first); return .opt .principal
   | .blockInfo i _, _ => return .opt (match i with
     | .time | .tenureTime | .spendWinner | .spendTotal | .reward => .uint
     | .headerHash | .idHeaderHash | .vrfSeed | .burnHash => .buff
@@ -309,10 +309,8 @@ partial def call (c : Contract) (f : String) (args : List Ty) : M Ty := do
     let t ← (if fd.kind == .priv then Ty.join else Ty.merge) t (← get).returns
     modify ({ · with returns := outer.returns, at_ := outer.at_ })
     return t
-  match c.decls.params.lookup f with
-  | none => look args
-  | some ts => do
-    let ts := ts.map Shape.ty
+  if fd.types.length != fd.params.length then look args else do
+    let ts := fd.types.map Shape.ty
     discard ((ts.zip args).mapM fun (t, a) => do Ty.merge t a)
     if let some t := (← get).fns.lookup (c.id, f) then return t
     if (← get).busy.contains (c.id, f) then
@@ -364,11 +362,11 @@ def Contract.found (w : World) (c : Contract) : Except String Check.Found := do
   let go : Check.M Unit := do
     for (f, fd) in c.fns do
       let named (e : String) := s!"{f}: {e}"
-      if (c.decls.params.lookup f).isSome then discard (fun s => (Check.call w c f (fd.params.map fun _ => .never) s).mapError named)
+      if fd.types.length == fd.params.length then discard (fun s => (Check.call w c f (fd.params.map fun _ => .never) s).mapError named)
     for (n, e) in c.init do
       Check.onDeploy w c e
       let t ← Check.expr w c [] e
-      if let some declared := n.bind (List.lookup · c.decls.vars) then discard (Ty.merge declared t)
+      if let some declared := n.bind (List.lookup · c.decls.vars) then discard (Ty.merge declared.ty t)
   return (← go.run { at_ := (c.id, "") }).2
 
 def Contract.check (w : World) (c : Contract) : Except String Unit := discard (c.found w)

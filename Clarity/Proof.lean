@@ -207,7 +207,9 @@ end
         if inter = true ∧ fd.kind = .priv then .stuck (.illTyped "private function") else
         match bindParams fd.params args with
         | none => .stuck (.illTyped "argument count")
-        | some env => closeCall fd.kind s (eval ⟨callN w d, w.fit⟩ (callee inter ctx p) env fd.body s) := by with_unfolding_all rfl
+        | some env =>
+          if takes fd.types args = true then closeCall fd.kind s (eval ⟨callN w d, w.fit⟩ (callee inter ctx p) env fd.body s)
+          else .abort .check s := by with_unfolding_all rfl
 
 /-- A call from another contract runs like one from inside, with the caller set. -/
 theorem callN_ext (w d ctx p f args s) (h : ∀ fd, w.find p f = some fd → fd.kind ≠ .priv) :
@@ -227,7 +229,9 @@ theorem callN_err {w d inter ctx p f args s e s'} (h : ∀ fd, w.find p f = some
     simp only [hf, h fd hf, reduceCtorEq, and_false, ite_false] at hx
     split at hx
     · cases hx
-    · revert hx
+    · split at hx
+      case isFalse => cases hx
+      revert hx
       generalize eval _ _ _ _ _ = r
       cases r with
       | ok v t => cases v <;> simp [closeCall, finish] <;> intros <;> simp_all
@@ -248,7 +252,9 @@ theorem callN_abort {w d inter ctx p f args s e s'} (h : ∀ fd, w.find p f = so
       simp only [hf, h fd hf, reduceCtorEq, and_false, ite_false] at hx
       split at hx
       · cases hx
-      · revert hx
+      · split at hx
+        case isFalse => cases hx; rfl
+        revert hx
         generalize eval _ _ _ _ _ = r
         cases r with
         | ok v t | ret v t => cases v <;> simp [closeCall, finish]
@@ -272,9 +278,10 @@ theorem Out.Sat.leaves {w d inter ctx p f args s} {Q : Value → State → Prop}
     closeCall k s (.abort e s') = .abort e (if k = .priv then s' else s) := rfl
 @[clar] theorem closeCall_stuck (k s w) : closeCall k s (.stuck w) = .stuck w := rfl
 
-attribute [clar] eval evalArgs foldVals mapVals filterVals evalOp arith step arithInt stepInt fits before allEq finish bindParams
+attribute [clar] eval evalArgs foldVals mapVals filterVals evalOp arith step arithInt stepInt fits before allEq finish bindParams takes
   lookup transact mkFields insertField mergeFields evalPure overCap
   Shape.holds Shape.holdsAll Shape.holdsFields
+  List.length_cons List.length_nil
   mkAllowances hasAll exceeded firstViolation violation covers movedTotal nftViolation nftAllowed nftOutside
   stxViolation stxExceeded stxTotal minOpt
 
@@ -435,8 +442,18 @@ attribute [clar] ite_true ite_false
 
 syntax "clar_step" ("[" (Lean.Parser.Tactic.simpStar <|> Lean.Parser.Tactic.simpErase <|> Lean.Parser.Tactic.simpLemma),* "]")? : tactic
 macro_rules
-  | `(tactic| clar_step) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, ↓reduceIte])
-  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, ↓reduceIte, $ls,*])
+  | `(tactic| clar_step) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte])
+  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
+
+/-- For a call with arguments that the theorem says nothing about. The VM checks their types first, so either the call aborts, or
+they have their declared types, which `h` then says: that a `uint` is `.uint n` for some `n`, and so on. `obtain` takes `h` apart. -/
+macro "clar_args " h:ident : tactic => `(tactic| (
+  split
+  rotate_left
+  · first | (clar_step; done) | (simp only [Out.leaves_abort]; assumption) | assumption
+  rename_i $h:ident
+  try simp only [clar_typed] at $h:ident
+  try clar_step))
 
 /-- Succeeds while a run is unfinished: the goal is `x.Sat Q` or `x.Leaves P`. -/
 elab "clar_open" : tactic => do

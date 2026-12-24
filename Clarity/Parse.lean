@@ -221,6 +221,10 @@ structure Env where
   locals : List String := []
   /-- The names of traits, and which each one is. -/
   traits : List (String × TraitId) := []
+  /-- The types of its data variables, of its maps' keys and values, and of its non-fungible tokens' identifiers. -/
+  vars : List (String × Shape) := []
+  maps : List (String × Shape × Shape) := []
+  nfts : List (String × Shape) := []
 
 def Env.deployer (g : Env) : Nat := principalCode g.self
 /-- The data variable that holds a late constant. No source can name it, so nothing else writes it. -/
@@ -250,10 +254,27 @@ def eager : List (String × Op) := [
 
 /-- Built-ins whose first argument is a name rather than an expression. -/
 def named : List (String × (String → Op)) := [
-  ("var-get", .varGet), ("var-set", .varSet), ("map-get?", .mapGet), ("map-set", .mapSet),
-  ("map-insert", .mapInsert), ("map-delete", .mapDelete), ("ft-get-balance", .ftBalance),
-  ("ft-get-supply", .ftSupply), ("ft-transfer?", .ftTransfer), ("ft-burn?", .ftBurn),
-  ("nft-get-owner?", .nftOwner), ("nft-mint?", .nftMint), ("nft-transfer?", .nftTransfer), ("nft-burn?", .nftBurn), ("get", .get)]
+  ("var-get", .varGet), ("ft-get-balance", .ftBalance), ("ft-get-supply", .ftSupply), ("ft-transfer?", .ftTransfer), ("ft-burn?", .ftBurn),
+  ("get", .get)]
+
+/-- Those that work on a data variable, a map or a non-fungible token, whose type they need. -/
+def stored : List String := ["var-set", "map-get?", "map-set", "map-insert", "map-delete", "nft-get-owner?", "nft-mint?", "nft-transfer?", "nft-burn?"]
+
+def Env.storage (g : Env) (f n : String) : M Op :=
+  let find {α} (l : List (String × α)) (what : String) : M α := match l.lookup n with
+    | some t => .ok t
+    | none => .error s!"{what} {n} is not defined"
+  match f with
+  | "var-set" => return .varSet n (← find g.vars "data variable")
+  | "map-get?" => return .mapGet n (← find g.maps "map").1
+  | "map-set" => do let (k, v) ← find g.maps "map"; return .mapSet n k v
+  | "map-insert" => do let (k, v) ← find g.maps "map"; return .mapInsert n k v
+  | "map-delete" => return .mapDelete n (← find g.maps "map").1
+  | "nft-get-owner?" => return .nftOwner n (← find g.nfts "token")
+  | "nft-mint?" => return .nftMint n (← find g.nfts "token")
+  | "nft-transfer?" => return .nftTransfer n (← find g.nfts "token")
+  | "nft-burn?" => return .nftBurn n (← find g.nfts "token")
+  | _ => .error s!"{f} doesn't work on storage"
 
 def keywordExprs : List (String × Expr) := [
   ("true", .lit (.bool true)), ("false", .lit (.bool false)), ("none", .lit .none),
@@ -306,7 +327,7 @@ def forms : List String := ["ft-mint?", "if", "begin", "let", "and", "or", "asse
   "principal-destruct?", "from-consensus-buff?"]
 
 def isNative (n : String) : Bool :=
-  (eager.lookup n).isSome || (named.lookup n).isSome || forms.contains n
+  (eager.lookup n).isSome || (named.lookup n).isSome || stored.contains n || forms.contains n
 
 /-- Names that the language has in the contract's version. From Clarity 3 on, `block-height` is reserved though it's gone. -/
 def Env.reserved (g : Env) (n : String) : Bool :=
@@ -405,12 +426,13 @@ partial def form (g : Env) (f : String) (args : List Sx) : M Expr := do
   if f == "ft-mint?" then
     let .atom n :: rest := args | throw "ft-mint?: expected a name"
     return .op (.ftMint n (g.caps.lookup n)) (← rest.mapM (expr g))
-  if let some o := named.lookup f then
+  if (named.lookup f).isSome || stored.contains f then
     match args with
     | .atom n :: rest =>
       -- before epoch 4.1 the type checker let extra arguments of some of these through; the VM aborts
       if let some k := arity.lookup f then unless rest.length = k do throw s!"{f}: expected {k + 1} arguments"
-      return .op (o n) (← rest.mapM (expr g))
+      let o ← match named.lookup f with | some o => pure (o n) | none => g.storage f n
+      return .op o (← rest.mapM (expr g))
     | _ => throw s!"{f}: expected a name"
   match f, args with
   | "if", [c, t, e] => return .ite (← expr g c) (← expr g t) (← expr g e)
@@ -511,7 +533,7 @@ end
 def natives (g : Env) (xs : List Sx) : M (List (String × FnDef)) :=
   (xs.flatMap (passed g.fns)).eraseDups.mapM fun (f, n) => do
     let ps := nativeParams n
-    return (nativeName f n, ⟨.priv, ps, ← form { g with locals := ps } f (ps.map .atom)⟩)
+    return (nativeName f n, ⟨.priv, ps, [], ← form { g with locals := ps } f (ps.map .atom)⟩)
 
 /-! ## Contracts -/
 
@@ -549,8 +571,6 @@ def closed (g : Env) (x : Sx) : M Value := do
   match eval ⟨callN [c] 1, World.fit [c]⟩ ⟨deployer, deployer, g.self⟩ [] e emptyState with
   | .ok v _ => return v
   | _ => throw "not a constant expression"
-
-def ty (g : Env) (t : Sx) : M Ty := return (← shape g t).ty
 
 def params (g : Env) : List Sx → M (Env × List (String × Shape))
   | [] => .ok (g, [])
@@ -667,11 +687,11 @@ def topLevel (g : Env) (c : Contract) : List Sx → M Contract
     else topLevel g c xs
   | .list [.atom "define-data-var", .atom n, t, e] :: xs => do
     topLevel g { c with
-      init := c.init ++ [(some n, ← expr g e)], decls := { c.decls with vars := c.decls.vars ++ [(n, ← ty g t)] } } xs
+      init := c.init ++ [(some n, ← expr g e)], decls := { c.decls with vars := c.decls.vars ++ [(n, ← shape g t)] } } xs
   | .list [.atom "define-map", .atom n, k, v] :: xs => do
-    topLevel g { c with decls := { c.decls with maps := c.decls.maps ++ [(n, ← ty g k, ← ty g v)] } } xs
+    topLevel g { c with decls := { c.decls with maps := c.decls.maps ++ [(n, ← shape g k, ← shape g v)] } } xs
   | .list [.atom "define-non-fungible-token", .atom n, t] :: xs => do
-    topLevel g { c with decls := { c.decls with nfts := c.decls.nfts ++ [(n, ← ty g t)] } } xs
+    topLevel g { c with decls := { c.decls with nfts := c.decls.nfts ++ [(n, ← shape g t)] } } xs
   | .list [.atom "define-trait", .atom n, .list fs] :: xs => do
     let fs ← fs.mapM fun
       | .list [.atom f, .list ps, r] => return (f, ← ps.mapM (shape g), ← shape g r)
@@ -686,8 +706,7 @@ def topLevel (g : Env) (c : Contract) : List Sx → M Contract
       let (g', ps) ← (params g ps).mapError (s!"{n}: " ++ ·)
       let b ← (body g' es).mapError (s!"{n}: " ++ ·)
       topLevel g { c with
-        fns := c.fns ++ [(n, ⟨kind, ps.map (·.1), b⟩)]
-        decls := { c.decls with params := c.decls.params ++ [(n, ps.map (·.2))] } } xs
+        fns := c.fns ++ [(n, ⟨kind, ps.map (·.1), ps.map (·.2), b⟩)] } xs
     | _, _ =>
       match k, rest with
       | "define-fungible-token", [.atom _] | "define-fungible-token", [.atom _, _] => topLevel g c xs
@@ -722,7 +741,11 @@ def contract (id : Principal) (version : Nat) (src : String) : M Contract := do
       | .uint cap => return some (n, cap)
       | _ => throw s!"{n}: bad maximum supply"
     | _ => return none
-  let g := { g with caps }
+  let g ← forms.foldlM (init := { g with caps }) fun g (line, x) => atLine line do match x with
+    | .list [.atom "define-data-var", .atom n, t, _] => return { g with vars := (n, ← shape g t) :: g.vars }
+    | .list [.atom "define-map", .atom n, k, v] => return { g with maps := (n, ← shape g k, ← shape g v) :: g.maps }
+    | .list [.atom "define-non-fungible-token", .atom n, t] => return { g with nfts := (n, ← shape g t) :: g.nfts }
+    | _ => return g
   let c ← forms.foldlM (init := ({ id, fns := [], init := [] } : Contract)) fun c (line, x) => atLine line (topLevel g c [x])
   let sorted ← topLevel g { id, fns := [], init := [] } ((order (read.map (·.2))).filterMap (xs[·]?))
   let c := { c with fns := c.fns ++ (← natives g xs), init := sorted.init }

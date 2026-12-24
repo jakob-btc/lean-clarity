@@ -24,12 +24,17 @@ def Listing.value (l : Listing) : Value := .tuple [("price", .uint l.price), ("s
 def ForSale (s : State) (id : Nat) (l : Listing) : Prop := s.map market "listings" (.uint id) = some l.value
 def owner (s : State) (id : Nat) : Option Principal := s.nft market "item" (.uint id)
 
-/-- Listings hold values of the declared type, which Clarity guarantees on chain. -/
-def Listed (s : State) : Prop := ∀ id, s.map market "listings" (.uint id) = none ∨ ∃ l, ForSale s id l
+/-- An entry is a listing, since storage holds values of its declared types. -/
+theorem read_listing {s : State} (h : world.Typed s) (id : Nat) : s.map market "listings" (.uint id) = none ∨ ∃ l, ForSale s id l := by
+  refine (h.map market "listings" rfl (.uint id)).imp_right fun ⟨v, hv, ht⟩ => ?_
+  simp only [clar_typed] at ht
+  obtain ⟨_, _, rfl, ⟨p, rfl⟩, _, _, h, ⟨q, rfl⟩, h'⟩ := ht
+  cases h; cases h'
+  exact ⟨⟨q, p⟩, hv⟩
 
 /-- Every item for sale is held by the market. -/
 structure Held (s : State) : Prop where
-  listed : Listed s
+  typed : world.Typed s
   held : ∀ id l, ForSale s id l → owner s id = some market
 
 /-! ## Each function -/
@@ -58,11 +63,11 @@ theorem offer (d : Nat) (ctx : Ctx) (id price : Nat) (s : State) :
         simp [clar, clar_find, Listing.value]⟩
 
 /-- `cancel` gives an item back to its seller, who alone can call it. -/
-theorem cancel (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : Listed s) :
+theorem cancel (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : world.Typed s) :
     (callN world (d + 4) true ctx market "cancel" [.uint id] s).Sat fun v s' =>
       v = .ok (.bool true) ∧ (∃ l, ForSale s id l ∧ l.seller = ctx.sender) ∧ Handed s id ctx.sender none s' ∨
         (∃ e, v = .err e) ∧ s' = s := by
-  have h1 := h id
+  have h1 := read_listing h id
   simp only [clar_find, ForSale, Listing.value] at h1 ⊢
   rcases h1 with h1 | ⟨l, h1⟩ <;> clar_run [h1]
   all_goals first
@@ -70,11 +75,11 @@ theorem cancel (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : Listed s) :
     | exact .inl ⟨rfl, ⟨l, h1, (by simp_all)⟩, fun i => by simp_all [owner, clar, clar_find], fun i => by simp [clar, clar_find]⟩
 
 /-- **Whoever buys an item gets it, and pays its seller the listed price**, or nothing happens. -/
-theorem buy (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : Listed s) :
+theorem buy (d : Nat) (ctx : Ctx) (id : Nat) (s : State) (h : world.Typed s) :
     (callN world (d + 4) true ctx market "buy" [.uint id] s).Sat fun v s' =>
       v = .ok (.bool true) ∧ (∃ l, ForSale s id l ∧ PaidStx s ctx.sender l.seller l.price s') ∧ Handed s id ctx.sender none s' ∨
         (∃ e, v = .err e) ∧ s' = s := by
-  have h1 := h id
+  have h1 := read_listing h id
   simp only [clar_find, ForSale, Listing.value] at h1 ⊢
   rcases h1 with h1 | ⟨l, h1⟩ <;> clar_run [h1]
   all_goals first
@@ -125,17 +130,9 @@ def Trade.run (d : Nat) (ctx : Ctx) (s : State) (x : Trade) : State :=
 theorem Listing.value_inj {a b : Listing} (h : a.value = b.value) : a = b := by
   cases a; cases b; simp_all [Listing.value]
 
-theorem Held.handed {s t : State} (h : Held s) {id : Nat} {to : Principal} {l : Option Listing} (r : Handed s id to l t)
+theorem Held.handed {s t : State} (h : Held s) (ht : world.Typed t) {id : Nat} {to : Principal} {l : Option Listing} (r : Handed s id to l t)
     (hl : l = none ∨ to = market) : Held t where
-  listed i := by
-    have e := r.listing i
-    split at e
-    · cases l with
-      | none => exact .inl e
-      | some k => exact .inr ⟨k, e⟩
-    · rcases h.listed i with n | ⟨k, hk⟩
-      · exact .inl (e.trans n)
-      · exact .inr ⟨k, e.trans hk⟩
+  typed := ht
   held i k hk := by
     have e := (r.listing i).symm.trans hk
     rw [r.owner i]
@@ -147,9 +144,9 @@ theorem Held.handed {s t : State} (h : Held s) {id : Nat} {to : Principal} {l : 
     · rw [ite_eq_right hi]; exact h.held i k e
 
 /-- When only an item that is not for sale changes hands, the rest stays as it was. -/
-theorem Held.other {s t : State} (h : Held s) {id : Nat} (hm : t.map = s.map) (ho : ∀ i, i ≠ id → owner t i = owner s i)
+theorem Held.other {s t : State} (h : Held s) (ht : world.Typed t) {id : Nat} (hm : t.map = s.map) (ho : ∀ i, i ≠ id → owner t i = owner s i)
     (hn : owner s id ≠ some market) : Held t where
-  listed i := by simpa only [ForSale, hm] using h.listed i
+  typed := ht
   held i l hl := by
     have hl : ForSale s i l := by simpa only [ForSale, hm] using hl
     have e := h.held i l hl
@@ -157,32 +154,33 @@ theorem Held.other {s t : State} (h : Held s) {id : Nat} (hm : t.map = s.map) (h
 
 theorem Held.step {s : State} (h : Held s) (d : Nat) (ctx : Ctx) (hu : ctx.sender ≠ market) (x : Trade) :
     Held (x.run d ctx s) := by
+  have typed f args := (h.typed.call world.declared (d + 4) ctx market f args).result h.typed
   unfold Trade.run
   cases x with
   | mint id =>
     simp only
     rcases (mint_item d ctx id s).result with ⟨_, hm, hn, ho⟩ | ⟨_, r⟩
-    · exact h.other hm ho (by simp [hn])
+    · exact h.other (typed ..) hm ho (by simp [hn])
     · exact r.symm ▸ h
   | transfer id to =>
     simp only
     rcases (transfer_item d ctx id to s).result with ⟨_, hm, hn, ho⟩ | ⟨_, r⟩
-    · exact h.other hm ho (by simp [hn, hu])
+    · exact h.other (typed ..) hm ho (by simp [hn, hu])
     · exact r.symm ▸ h
   | offer id price =>
     simp only
     rcases (offer d ctx id price s).result with ⟨_, _, r⟩ | ⟨_, r⟩
-    · exact h.handed r (.inr rfl)
+    · exact h.handed (typed ..) r (.inr rfl)
     · exact r.symm ▸ h
   | cancel id =>
     simp only
-    rcases (cancel d ctx id s h.listed).result with ⟨_, _, r⟩ | ⟨_, r⟩
-    · exact h.handed r (.inl rfl)
+    rcases (cancel d ctx id s h.typed).result with ⟨_, _, r⟩ | ⟨_, r⟩
+    · exact h.handed (typed ..) r (.inl rfl)
     · exact r.symm ▸ h
   | buy id =>
     simp only
-    rcases (buy d ctx id s h.listed).result with ⟨_, _, r⟩ | ⟨_, r⟩
-    · exact h.handed r (.inl rfl)
+    rcases (buy d ctx id s h.typed).result with ⟨_, _, r⟩ | ⟨_, r⟩
+    · exact h.handed (typed ..) r (.inl rfl)
     · exact r.symm ▸ h
 
 /-- **After any calls by anyone, in any order, the market holds every item that is for sale.** -/
@@ -193,8 +191,8 @@ theorem always_held {s : State} (h : Held s) (d : Nat) (calls : List (Ctx × Tra
   | cons t rest ih => exact ih (h.step d t.1 (hu t (by simp)) t.2) fun t' ht => hu t' (by simp [ht])
 
 /-- A new market has nothing for sale. -/
-theorem held_at_first {s : State} (h : ∀ k, s.map market "listings" k = none) : Held s :=
-  ⟨fun _ => .inl (h _), fun i l hl => by simp [ForSale, h] at hl⟩
+theorem held_at_first {s : State} (ht : world.Typed s) (h : ∀ k, s.map market "listings" k = none) : Held s :=
+  ⟨ht, fun i l hl => by simp [ForSale, h] at hl⟩
 
 /-- **Whoever has the price of an item for sale can buy it.** `Balanced` holds on every chain. -/
 theorem can_buy {s : State} (h : Held s) (hb : Balanced s) {id : Nat} {l : Listing} (hl : ForSale s id l) (user : Principal) (hu : user ≠ market)

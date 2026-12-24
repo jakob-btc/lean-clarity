@@ -76,5 +76,8 @@ elab "clarity_world " w:ident " := " "[" cs:ident,* "]" : command => do
         let type ← mkEq lhs rhs
         addDecl <| .thmDecl { name := thm, levelParams := [], type, value := ← mkEqRefl rhs }
       elabCommand (← `(attribute [clar_find] $(mkIdent thm) $(mkIdent (base ++ Name.mkSimple f))))
+  liftTermElabM do
+    let type ← mkEq (mkApp (mkConst ``World.asDeclared) (mkConst w')) (mkConst ``true)
+    addDecl <| .thmDecl { name := w' ++ `declared, levelParams := [], type, value := ← mkEqRefl (mkConst ``true) }
 
 end Clarity.Load

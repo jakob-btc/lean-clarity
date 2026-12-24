@@ -14,14 +14,22 @@ chain: what accounts can spend adds up to at most `stx-liquid-supply`. From it f
 -/
 namespace Clarity
 
-/-- Built-ins keep `P`, and so does opening or closing an `as-contract?`, which only touches the record of tokens moved. -/
+/-- Built-ins keep `P`, and so does opening or closing an `as-contract?`, which only touches the record of tokens moved. Deployment
+also sets variables. -/
 structure Kept (P : State → Prop) : Prop where
   op : ∀ ctx o vs s, P s → (evalOp ctx o vs s).Leaves P
   clear : ∀ s, P s → P s.clearMoved
   add : ∀ s m, P s → P (s.addMoved m)
+  var : ∀ s c n v, P s → P (s.setVar c n v)
+
+/-- The same for the built-ins that `q` accepts. A property of the contracts' own storage may need that each is used as declared. -/
+structure KeptIf (q : Principal → Op → Bool) (P : State → Prop) : Prop where
+  op : ∀ ctx o vs s, q ctx.self o = true → P s → (evalOp ctx o vs s).Leaves P
+  clear : ∀ s, P s → P s.clearMoved
+  add : ∀ s m, P s → P (s.addMoved m)
 
 section
-variable {P : State → Prop} (hP : Kept P) {h : Caller} {fit : TraitId → Principal → String → Fit} (hh : ∀ inter ctx p f vs s, P s → (h inter ctx p f vs s).Leaves P)
+variable {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {h : Caller} {fit : TraitId → Principal → String → Fit} (hh : ∀ inter ctx p f vs s, inter = true ∨ ctx.self = p → P s → (h inter ctx p f vs s).Leaves P)
 
 theorem closeCall_keeps {r : Out Value} {k : FnKind} {s : State} (h : r.Leaves P) (hs : P s) : (closeCall k s r).Leaves P := by
   cases r with
@@ -32,30 +40,29 @@ theorem closeCall_keeps {r : Out Value} {k : FnKind} {s : State} (h : r.Leaves P
   | abort e t => cases k <;> first | exact h | exact hs
   | stuck => trivial
 
-include hP in
-theorem closeAsContract_keeps {r : Out Value} {o as s} (h : r.Leaves P) (hs : P s) : (closeAsContract o as s r).Leaves P := by
+theorem closeAsContract_keeps (hA : ∀ s m, P s → P (s.addMoved m)) {r : Out Value} {o as s} (h : r.Leaves P) (hs : P s) : (closeAsContract o as s r).Leaves P := by
   cases r <;> simp only [closeAsContract] <;> first
     | trivial
     | (split
-       · exact hP.add _ _ h
+       · exact hA _ _ h
        · split
          · exact hs
-         · exact hP.add _ _ h)
+         · exact hA _ _ h)
 
 include hh in
 theorem foldVals_keeps (ctx : Ctx) (f : String) : ∀ (vs : List Value) (a : Value) (s : State), P s → (foldVals h ctx f vs a s).Leaves P
   | [], _, _, hs => hs
-  | _ :: vs, _, _, hs => (hh _ _ _ _ _ _ hs).step fun a t ht => foldVals_keeps ctx f vs a t ht
+  | _ :: vs, _, _, hs => (hh _ _ _ _ _ _ (.inr rfl) hs).step fun a t ht => foldVals_keeps ctx f vs a t ht
 
 include hh in
 theorem mapVals_keeps (ctx : Ctx) (f : String) : ∀ (rows : List (List Value)) (s : State), P s → (mapVals h ctx f rows s).Leaves P
   | [], _, hs => hs
-  | _ :: rows, _, hs => (hh _ _ _ _ _ _ hs).step fun _ t ht => (mapVals_keeps ctx f rows t ht).step fun _ _ hu => hu
+  | _ :: rows, _, hs => (hh _ _ _ _ _ _ (.inr rfl) hs).step fun _ t ht => (mapVals_keeps ctx f rows t ht).step fun _ _ hu => hu
 
 include hh in
 theorem filterVals_keeps (ctx : Ctx) (f : String) : ∀ (vs : List Value) (s : State), P s → (filterVals h ctx f vs s).Leaves P
   | [], _, hs => hs
-  | _ :: vs, _, hs => (hh _ _ _ _ _ _ hs).step fun _ t ht => by
+  | _ :: vs, _, hs => (hh _ _ _ _ _ _ (.inr rfl) hs).step fun _ t ht => by
       split
       · exact (filterVals_keeps ctx f vs t ht).step fun _ _ hu => hu
       · trivial
@@ -63,102 +70,197 @@ theorem filterVals_keeps (ctx : Ctx) (f : String) : ∀ (vs : List Value) (s : S
 set_option linter.unusedSectionVars false in
 include hP hh in
 mutual
-theorem eval_keeps (ctx : Ctx) (env : List (String × Value)) : ∀ (e : Expr) (s : State), P s → (eval ⟨h, fit⟩ ctx env e s).Leaves P
-  | .lit _, _, hs => hs
-  | .var _, _, hs => by rw [eval]; split <;> first | exact hs | trivial
-  | .let1 _ a b, s, hs | .seq a b, s, hs => (eval_keeps ctx env a s hs).step fun _ t ht => eval_keeps ctx _ b t ht
-  | .ret a, s, hs => (eval_keeps ctx env a s hs).step fun _ _ ht => ht
-  | .ite a b c, s, hs => (eval_keeps ctx env a s hs).step fun _ t ht => by
+theorem eval_keeps (ctx : Ctx) (env : List (String × Value)) : ∀ (e : Expr) (s : State), e.all (q ctx.self) = true → P s →
+    (eval ⟨h, fit⟩ ctx env e s).Leaves P
+  | .lit _, _, _, hs => hs
+  | .var _, _, _, hs => by rw [eval]; split <;> first | exact hs | trivial
+  | .let1 _ a b, s, he, hs | .seq a b, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env a s he.1 hs).step fun _ t ht => eval_keeps ctx _ b t he.2 ht
+  | .ret a, s, he, hs => (eval_keeps ctx env a s he hs).step fun _ _ ht => ht
+  | .ite a b c, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env a s he.1.1 hs).step fun _ t ht => by
       split
       · split
-        · exact eval_keeps ctx env b t ht
-        · exact eval_keeps ctx env c t ht
+        · exact eval_keeps ctx env b t he.1.2 ht
+        · exact eval_keeps ctx env c t he.2 ht
       · trivial
-  | .op _ es, s, hs => (evalArgs_keeps ctx env es s hs).step fun _ _ ht => hP.op _ _ _ _ ht
-  | .tuple _ es, s, hs => (evalArgs_keeps ctx env es s hs).step fun _ _ ht => ht
-  | .tryE a, s, hs => (eval_keeps ctx env a s hs).step fun _ _ ht => by split <;> first | exact ht | trivial
-  | .unwrapE a b, s, hs | .unwrapErrE a b, s, hs =>
-    (eval_keeps ctx env a s hs).step fun _ t ht => (eval_keeps ctx env b t ht).step fun _ _ hu => by
+  | .op _ es, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (evalArgs_keeps ctx env es s he.2 hs).step fun _ _ ht => hP.op _ _ _ _ he.1 ht
+  | .tuple _ es, s, he, hs => (evalArgs_keeps ctx env es s he hs).step fun _ _ ht => ht
+  | .tryE a, s, he, hs => (eval_keeps ctx env a s he hs).step fun _ _ ht => by split <;> first | exact ht | trivial
+  | .unwrapE a b, s, he, hs | .unwrapErrE a b, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env a s he.1 hs).step fun _ t ht => (eval_keeps ctx env b t he.2 ht).step fun _ _ hu => by
       split <;> first | exact hu | trivial
-  | .matchOpt a _ b c, s, hs | .matchRes a _ b _ c, s, hs => (eval_keeps ctx env a s hs).step fun _ t ht => by
+  | .matchOpt a _ b c, s, he, hs | .matchRes a _ b _ c, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env a s he.1.1 hs).step fun _ t ht => by
       split <;> first
-        | exact eval_keeps ctx _ b t ht
-        | exact eval_keeps ctx _ c t ht
+        | exact eval_keeps ctx _ b t he.1.2 ht
+        | exact eval_keeps ctx _ c t he.2 ht
         | trivial
-  | .call _ es, s, hs | .callContract _ _ es, s, hs => (evalArgs_keeps ctx env es s hs).step fun _ _ ht => hh _ _ _ _ _ _ ht
-  | .callTrait _ _ _ es, s, hs => by
+  | .call _ es, s, he, hs => (evalArgs_keeps ctx env es s he hs).step fun _ _ ht => hh _ _ _ _ _ _ (.inr rfl) ht
+  | .callContract _ _ es, s, he, hs => (evalArgs_keeps ctx env es s he hs).step fun _ _ ht => hh _ _ _ _ _ _ (.inl rfl) ht
+  | .callTrait _ _ _ es, s, he, hs => by
     rw [eval]; split
-    · exact (evalArgs_keeps ctx env es s hs).step fun _ _ ht => by
+    · exact (evalArgs_keeps ctx env es s he hs).step fun _ _ ht => by
         split
         · exact ht
-        · exact Fit.close_leaves _ (hh _ _ _ _ _ _ ht) ht
+        · exact Fit.close_leaves _ (hh _ _ _ _ _ _ (.inl rfl) ht) ht
     · trivial
-  | .asContract _ es b, s, hs => (evalArgs_keeps ctx env es s hs).step fun _ t ht => by
+  | .asContract _ es b, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (evalArgs_keeps ctx env es s he.1 hs).step fun _ t ht => by
       split
-      · exact closeAsContract_keeps hP (eval_keeps _ env b _ (hP.clear _ ht)) ht
+      · exact closeAsContract_keeps hP.add (eval_keeps _ env b _ he.2 (hP.clear _ ht)) ht
       · trivial
-  | .restrict o _ es b, s, hs => (eval_keeps ctx env o s hs).step fun _ t ht => (evalArgs_keeps ctx env es t ht).step fun _ u hu => by
+  | .restrict o _ es b, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env o s he.1.1 hs).step fun _ t ht => (evalArgs_keeps ctx env es t he.1.2 ht).step fun _ u hu => by
       split
-      · exact closeAsContract_keeps hP (eval_keeps ctx env b _ (hP.clear _ hu)) hu
+      · exact closeAsContract_keeps hP.add (eval_keeps ctx env b _ he.2 (hP.clear _ hu)) hu
       · trivial
-  | .asSelf b, s, hs => eval_keeps _ env b s hs
-  | .fold _ l i, s, hs => (eval_keeps ctx env l s hs).step fun _ t ht => (eval_keeps ctx env i t ht).step fun _ _ hu => by
+  | .asSelf b, s, he, hs => eval_keeps _ env b s he hs
+  | .fold _ l i, s, he, hs => by
+    simp only [Expr.all, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env l s he.1 hs).step fun _ t ht => (eval_keeps ctx env i t he.2 ht).step fun _ _ hu => by
       split
       · exact foldVals_keeps hh ctx _ _ _ _ hu
       · trivial
-  | .map _ ls, s, hs => (evalArgs_keeps ctx env ls s hs).step fun _ _ ht => by
+  | .map _ ls, s, he, hs => (evalArgs_keeps ctx env ls s he hs).step fun _ _ ht => by
       split
       · exact (mapVals_keeps hh ctx _ _ _ ht).step fun _ _ hu => hu
       · trivial
-  | .filter _ l, s, hs => (eval_keeps ctx env l s hs).step fun _ _ ht => by
+  | .filter _ l, s, he, hs => (eval_keeps ctx env l s he hs).step fun _ _ ht => by
       split
       · exact (filterVals_keeps hh ctx _ _ _ ht).step fun _ _ hu => hu
       · trivial
-theorem evalArgs_keeps (ctx : Ctx) (env : List (String × Value)) : ∀ (es : List Expr) (s : State), P s → (evalArgs ⟨h, fit⟩ ctx env es s).Leaves P
-  | [], _, hs => hs
-  | e :: es, s, hs => (eval_keeps ctx env e s hs).step fun _ t ht => (evalArgs_keeps ctx env es t ht).step fun _ _ hu => hu
+theorem evalArgs_keeps (ctx : Ctx) (env : List (String × Value)) : ∀ (es : List Expr) (s : State), allArgs (q ctx.self) es = true → P s →
+    (evalArgs ⟨h, fit⟩ ctx env es s).Leaves P
+  | [], _, _, hs => hs
+  | e :: es, s, he, hs => by
+    simp only [allArgs, Bool.and_eq_true] at he
+    exact (eval_keeps ctx env e s he.1 hs).step fun _ t ht => (evalArgs_keeps ctx env es t he.2 ht).step fun _ _ hu => hu
 end
 end
 
-/-- Whatever a call does, in any world of contracts, `P` still holds after it, however it ends. -/
-theorem callN_keeps {P : State → Prop} (hP : Kept P) (w : World) : ∀ (d : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String)
-    (args : List Value) (s : State), P s → (callN w d inter ctx p f args s).Leaves P
-  | 0, _, _, _, _, _, _, _ => by rw [callN_zero]; trivial
-  | d + 1, _, _, _, _, _, s, hs => by
-    rw [callN_succ]
+theorem lookup_mem {α : Type} {n : String} {a : α} : ∀ {l : List (String × α)}, lookup l n = some a → (n, a) ∈ l
+  | [], h => by cases h
+  | (m, b) :: l, h => by
+    simp only [lookup] at h
+    split at h
+    · cases h; subst_vars; exact .head _
+    · exact .tail _ (lookup_mem h)
+
+theorem World.allOps_find {w : World} {q : Principal → Op → Bool} (hw : w.allOps q = true) {p : Principal} {f : String} {fd : FnDef}
+    (hf : w.find p f = some fd) : fd.body.all (q p) = true := by
+  obtain ⟨c, hc, rfl, hl⟩ := find_some hf
+  exact List.all_eq_true.1 (List.all_eq_true.1 hw c hc) _ (lookup_mem hl)
+
+mutual
+theorem Expr.all_true : ∀ e : Expr, e.all (fun _ => true) = true
+  | .lit _ | .var _ => rfl
+  | .let1 _ a b | .seq a b | .unwrapE a b | .unwrapErrE a b | .fold _ a b => by simp [Expr.all, a.all_true, b.all_true]
+  | .ite a b c | .matchOpt a _ b c | .matchRes a _ b _ c => by simp [Expr.all, a.all_true, b.all_true, c.all_true]
+  | .ret a | .tryE a | .asSelf a | .filter _ a => by simp [Expr.all, a.all_true]
+  | .op _ es | .tuple _ es | .call _ es | .callContract _ _ es | .callTrait _ _ _ es | .map _ es => by simp [Expr.all, allArgs_true es]
+  | .asContract _ es b => by simp [Expr.all, allArgs_true es, b.all_true]
+  | .restrict o _ es b => by simp [Expr.all, o.all_true, allArgs_true es, b.all_true]
+theorem allArgs_true : ∀ es : List Expr, allArgs (fun _ => true) es = true
+  | [] => rfl
+  | e :: es => by simp [allArgs, e.all_true, allArgs_true es]
+end
+
+theorem Kept.if {P : State → Prop} (hP : Kept P) : KeptIf (fun _ _ => true) P := ⟨fun c o v s _ => hP.op c o v s, hP.clear, hP.add⟩
+
+/-- One step of a call: if what it calls keeps `P`, so does the call. -/
+theorem callN_step {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {w : World} {d : Nat}
+    (hh : ∀ inter ctx p f vs s, inter = true ∨ ctx.self = p → P s → (callN w d inter ctx p f vs s).Leaves P)
+    {inter : Bool} {ctx : Ctx} {p : Principal} {f : String} (args : List Value) {s : State}
+    (hq : ∀ fd, w.find p f = some fd → fd.body.all (q (callee inter ctx p).self) = true) (hs : P s) :
+    (callN w (d + 1) inter ctx p f args s).Leaves P := by
+  rw [callN_succ]
+  split
+  · trivial
+  · rename_i hf
     split
     · trivial
     · split
       · trivial
       · split
-        · trivial
-        · exact closeCall_keeps (eval_keeps hP (callN_keeps hP w d) _ _ _ s hs) hs
+        · exact closeCall_keeps (eval_keeps hP hh _ _ _ s (hq _ hf) hs) hs
+        · exact hs
+
+/-- Whatever a call does in a world whose built-ins `q` accepts, `P` still holds after it, however it ends. Like every call that a
+contract makes, one that isn't a `contract-call?` has to stay in the contract. -/
+theorem callN_keepsIf {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {w : World} (hw : w.allOps q = true) :
+    ∀ (d : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) (s : State),
+      inter = true ∨ ctx.self = p → P s → (callN w d inter ctx p f args s).Leaves P
+  | 0, _, _, _, _, _, _, _, _ => by rw [callN_zero]; trivial
+  | d + 1, inter, ctx, p, f, args, s, hi, hs => by
+    refine callN_step hP (callN_keepsIf hP hw d) args (fun fd hf => ?_) hs
+    have : (callee inter ctx p).self = p := by cases inter <;> simp_all [callee]
+    rw [this]; exact World.allOps_find hw hf
+
+theorem World.allOps_true (w : World) : w.allOps (fun _ _ => true) = true := by simp [World.allOps, Expr.all_true]
+
+/-- Whatever a call does, in any world of contracts, `P` still holds after it, however it ends. -/
+theorem callN_keeps {P : State → Prop} (hP : Kept P) (w : World) : ∀ (d : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String)
+    (args : List Value) (s : State), P s → (callN w d inter ctx p f args s).Leaves P
+  | 0, _, _, _, _, _, _, _ => by rw [callN_zero]; trivial
+  | d + 1, _, _, _, _, args, _, hs => callN_step hP.if (callN_keepsIf hP.if w.allOps_true d) args (fun fd _ => fd.body.all_true) hs
+
+theorem Out.Leaves.result {P : State → Prop} {x : Out Value} {s : State} (h : x.Leaves P) (hs : P s) : P (x.result s).2 := by
+  cases x <;> first | exact h | exact hs
+
+theorem transact_keepsIf {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {w : World} (hw : w.allOps q = true) {d : Nat}
+    {sender p : Principal} {f : String} {args : List Value} {s : State} (hs : P s) : P ((transact w d sender p f args s).result s).2 := by
+  refine Out.Leaves.result ?_ hs
+  unfold transact; split
+  · exact callN_keepsIf hP hw d _ _ _ _ _ s (.inl rfl) hs
+  · trivial
 
 theorem transact_keeps {P : State → Prop} (hP : Kept P) {w : World} {d : Nat} {sender p : Principal} {f : String} {args : List Value}
-    {s : State} (hs : P s) : P ((transact w d sender p f args s).result s).2 := by
-  have : (transact w d sender p f args s).Leaves P := by
-    unfold transact; split
-    · exact callN_keeps hP w d _ _ _ _ _ s hs
-    · trivial
-  revert this
-  cases transact w d sender p f args s <;> intro h <;> first | exact h | exact hs
+    {s : State} (hs : P s) : P ((transact w d sender p f args s).result s).2 := transact_keepsIf hP.if w.allOps_true hs
 
-/-- Nor does deploying a contract. -/
-theorem deploy_keeps {P : State → Prop} (hP : Kept P) {w : World} {d : Nat} {c : Contract} {s : State} (hs : P s) :
+/-- Nor does deploying a contract, if it sets variables only as `P` allows. -/
+theorem deployGo_keepsIf {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {w : World} (hw : w.allOps q = true) {d : Nat}
+    {c : Contract} (hv : ∀ s n v, (lookup c.decls.vars n).all (·.holds v) = true → P s → P (s.setVar c.id n v)) :
+    ∀ xs s, (∀ x ∈ xs, x.2.all (q c.id) = true) → P s → (deploy.go w d c xs s).Leaves P := by
+  intro xs
+  induction xs with
+  | nil => exact fun _ _ h => h
+  | cons x xs ih =>
+    obtain ⟨n, e⟩ := x
+    intro s hx hs
+    have ih := fun s => ih s fun x h => hx x (.tail _ h)
+    refine (eval_keeps hP (callN_keepsIf hP hw d) _ _ e s (hx _ (.head _)) hs).step fun v t ht => ?_
+    cases n with
+    | none => exact ih t ht
+    | some n =>
+      dsimp only
+      split
+      · exact ih _ (hv _ _ _ ‹_› ht)
+      · exact ht
+
+theorem deployGo_keeps {P : State → Prop} (hP : Kept P) {w : World} {d : Nat} {c : Contract} (xs) (s : State) (hs : P s) :
+    (deploy.go w d c xs s).Leaves P :=
+  deployGo_keepsIf hP.if w.allOps_true (fun s n v _ h => hP.var s c.id n v h) xs s (fun x _ => x.2.all_true) hs
+
+theorem deploy_keepsIf {q : Principal → Op → Bool} {P : State → Prop} (hP : KeptIf q P) {w : World} (hw : w.allOps q = true) {d : Nat}
+    {c : Contract} (hc : ∀ x ∈ c.init, x.2.all (q c.id) = true)
+    (hv : ∀ s n v, (lookup c.decls.vars n).all (·.holds v) = true → P s → P (s.setVar c.id n v)) {s : State} (hs : P s) :
     (deploy w d c s).Leaves P := by
-  have go : ∀ xs s, P s → (deploy.go w d c xs s).Leaves P := by
-    intro xs
-    induction xs with
-    | nil => exact fun _ h => h
-    | cons x xs ih =>
-      obtain ⟨n, e⟩ := x
-      refine fun s hs => (eval_keeps hP (callN_keeps hP w d) _ _ e s hs).step fun v t ht => ih _ ?_
-      cases n with
-      | none => exact ht
-      | some n => exact hP.op ⟨c.id, c.id, c.id⟩ (.varSet n) [v] t ht
-  have := go c.init s hs
+  have := deployGo_keepsIf hP hw (d := d) hv c.init s hc hs
   unfold deploy
   cases h : deploy.go w d c c.init s <;> rw [h] at this <;> first | exact this | exact hs
+
+theorem deploy_keeps {P : State → Prop} (hP : Kept P) {w : World} {d : Nat} {c : Contract} {s : State} (hs : P s) :
+    (deploy w d c s).Leaves P :=
+  deploy_keepsIf hP.if w.allOps_true (fun x _ => x.2.all_true) (fun s n v _ h => hP.var s c.id n v h) hs
 
 /-! ## Balances -/
 
@@ -210,6 +312,7 @@ theorem SumAtMost.transfer {f g : Principal → Nat} {t a : Nat} {src dst : Prin
     (by simp [hne, Ne.symm hne])
 
 theorem balanced_kept : Kept Balanced where
+  var _ _ _ _ h := h.congr rfl rfl rfl rfl
   clear _ h := h.congr rfl rfl rfl rfl
   add _ _ h := h.congr rfl rfl rfl rfl
   op ctx o vs s h := by
