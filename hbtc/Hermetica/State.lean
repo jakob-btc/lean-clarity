@@ -237,6 +237,13 @@ theorem deployed_claims (k : Value) : deployed.map vault "claims" k = none := by
     g.assign (← Lean.Meta.mkEqRefl b)
     return []
 
+/-- And nobody has an exit fee of their own. -/
+theorem deployed_exit_fees (k : Value) : deployed.map accounts "custom-exit-fee" k = none := by
+  run_tac Lean.Elab.Tactic.liftMetaTactic fun g => do
+    let some (_, _, b) := (← g.getType).eq? | Lean.throwError "not an equation"
+    g.assign (← Lean.Meta.mkEqRefl b)
+    return []
+
 /-- A numeric variable reads as its number. -/
 theorem Typed.num {s : State} (h : Typed s) {n : String} (hn : n ∈ uintVars) :
     s.var accounts n = some (.uint (num s n)) := by

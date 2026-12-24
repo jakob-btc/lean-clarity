@@ -45,7 +45,7 @@ theorem, `always_solvent`, shows that a solvent bank stays solvent after any cal
 | [Market](Examples/Market.lean) | A buyer pays the seller the listed price in the same call, and every item for sale is there to be sold |
 | [Split](Examples/Split.lean) | Paying two people through a contract never takes the bank's coins, unless the bank itself calls it |
 | [Owned](Examples/Owned.lean) | Only the owner can change a setting |
-| [hBTC](hbtc/README.md) | Thirteen properties of the live Hermetica Bitcoin vault of nine contracts, such as: its funds cover every funded claim, under stated assumptions |
+| [hBTC](hbtc/README.md) | Seventeen properties of the live Hermetica Bitcoin vault of nine contracts, such as: its funds cover every funded claim, under stated assumptions |
 
 ## Get started
 

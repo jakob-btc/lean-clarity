@@ -15,6 +15,8 @@ clar_stop "sbtc-token.transfer"
 /-- What a new claim for `n` shares of `user` changes. -/
 structure Requested (s : State) (user : Principal) (n : Nat) (c : Claim) (s' : State) : Prop where
   claim : c.user = user ∧ c.shares = n ∧ c.price = none ∧ c.assets = none ∧ c.fee = none
+  /-- The fee is settled now, whatever happens to the settings later. -/
+  fee : c.feeBps = exitFee s user c.express
   number : num s' "claim-id" = num s "claim-id" + 1
   map : s'.map = (s.setMap vault "claims" (claimKey (num s "claim-id" + 1)) (some c.value)).map
   /-- The shares move to the vault. No other balance changes. -/
@@ -41,7 +43,7 @@ theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h
   simp only [clar_find]
   clar_step
   generalize hx : callN hbtc _ _ _ _ "get-redeem-state" _ _ = x
-  rcases Out.Sat.use hx (redeem_state _ _ _ _ _ h) with ⟨w, s1, rfl, e1, fee, cool, on, on', rfl⟩ | ⟨e, s1, rfl⟩ <;> clear hx
+  rcases Out.Sat.use hx (redeem_state _ _ _ _ _ h) with ⟨w, s1, rfl, e1, cool, on, on', rfl⟩ | ⟨e, s1, rfl⟩ <;> clear hx
   rotate_left
   · clar_step
   subst e1
@@ -74,7 +76,7 @@ theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h
     simp only [num]; rw [hu.1 _ _ (by simp)]
   have hf : ∀ c k p, t2.ft c k p = _ := m.ft
   have hself : (callee false ⟨ctx.sender, ctx.self, vault⟩ vault).self = vault := rfl
-  refine .inl ⟨⟨ctx.self, n, none, none, none, fee, t.time + cool, x⟩, by rw [hn], ⟨rfl, rfl, rfl, rfl, rfl⟩, ?_, ?_,
+  refine .inl ⟨⟨ctx.self, n, none, none, none, exitFee s1 ctx.self x, t.time + cool, x⟩, by rw [hn], ⟨rfl, rfl, rfl, rfl, rfl⟩, rfl, ?_, ?_,
     ⟨m.positive, m.distinct, ?_⟩, fun c k p => ?_, ?_, fun c k hk => ?_, ?_⟩
   · show num t2 "claim-id" = _
     rw [← hn, show num t2 "claim-id" = num (t.setVar accounts "claim-id" (.uint (num t "claim-id" + 1))) "claim-id" by
@@ -95,7 +97,7 @@ theorem request_redeem (d : Nat) (ctx : Ctx) (n : Nat) (x : Bool) (s : State) (h
     simp only [State.log, State.setVar]
     rw [ite_eq_right (fun e => hk ⟨e.1, .inl e.2⟩)]
     exact hu.1 c k fun e => hk ⟨e.1, .inr e.2⟩
-  · exact (((ht'.congr m.var m.map).setClaim _ ⟨ctx.self, n, none, none, none, fee, t.time + cool, x⟩).log _).log _
+  · exact (((ht'.congr m.var m.map).setClaim _ ⟨ctx.self, n, none, none, none, exitFee s1 ctx.self x, t.time + cool, x⟩).log _).log _
 
 /-- What cancelling claim `id` changes: the claim is gone, and its user has the shares back. -/
 structure Cancelled (s : State) (id : Nat) (c : Claim) (s' : State) : Prop where
