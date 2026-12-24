@@ -3,7 +3,7 @@ import Hermetica.Timelocks
 /-!
 # Property 15: reserve funds only go to approved contracts
 
-`Moves` says how the reserves' sBTC can leave them: by payments that a holder of the protocol role makes to a holder of the protocol role.
+`Moves` says how the reserves' sBTC can leave them: by payments to holders of the protocol role.
 `reserve_funds` proves it for every function of the nine contracts, whoever calls it. Together with property 14, no address is new among
 them without a day's notice: `reserve_funds_over_time`.
 -/

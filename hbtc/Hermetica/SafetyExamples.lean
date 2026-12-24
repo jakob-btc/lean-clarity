@@ -46,6 +46,7 @@ def loses (s : State) (sats : Nat) := call s user controller "log-reward" [.uint
 
 -- A second loss has to wait for the update window.
 def windowed : State := state.setVar accounts "update-window" (.uint 3600)
+#guard (loses windowed 1000).1 = some (.ok (.bool true))
 #guard (loses (later (loses windowed 1000).2 3599) 1000).1 = some (.err (.uint 102011))
 #guard (loses (later (loses windowed 1000).2 3600) 1000).1 = some (.ok (.bool true))
 
