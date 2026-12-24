@@ -5,7 +5,7 @@ import { record, MAX, u, p } from "./vm.mjs";
 
 const [seed, steps, out] = process.argv.slice(2);
 const { id, dep, users, trace, pick, upTo, observeMaps, observeTokens, deploy, call, enterEpoch, save } =
-  await record("examples", seed, { coin: ["transfer", "mint"], bank: ["deposit", "withdraw"], owned: ["set-fee"], split: ["pay-two"],
+  await record("examples", seed, { coin: ["transfer", "mint", "get-name", "get-symbol", "get-decimals", "get-balance", "get-total-supply", "get-token-uri"], bank: ["deposit", "withdraw"], owned: ["set-fee"], split: ["pay-two"],
     market: ["mint", "transfer", "offer", "cancel", "buy"] });
 deploy("coin", "Examples/coin.clar");
 deploy("bank", "Examples/bank.clar");
@@ -20,7 +20,10 @@ observeTokens(() => ITEMS.map((i) => [id("market"), "item", i, "owner-of"]));
 const amount = () => u(pick([0n, 1n, upTo(100n), upTo(100n), MAX]));
 const actions = [
   () => call("coin", "mint", [u(upTo(100n)), p(pick(users))], pick(users)),
-  () => call("coin", "transfer", [amount(), p(pick(users)), p(pick([id("bank"), ...users]))], pick(users)),
+  () => call("coin", "transfer", [amount(), p(pick(users)), p(pick([id("bank"), ...users])),
+    pick([Cl.none(), Cl.some(Cl.bufferFromAscii("hello"))])], pick(users)),
+  () => call("coin", pick(["get-name", "get-symbol", "get-decimals", "get-total-supply", "get-token-uri"]), [], pick(users), true),
+  () => call("coin", "get-balance", [p(pick(users))], pick(users), true),
   () => call("bank", "deposit", [amount()], pick(users)),
   () => call("bank", "withdraw", [amount()], pick(users)),
   () => call("owned", "set-fee", [amount()], pick([dep, ...users])),

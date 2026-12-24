@@ -15,7 +15,7 @@ set_option maxRecDepth 20000
 /-- hBTC's `transfer`: only the sender of the coins, as signer or as caller, can move them. -/
 theorem token_transfer (d : Nat) (sender caller : Principal) (a : Nat) (p q : Principal) (memo : Option Value) (s : State) (h : Typed s) :
     (contractCall hbtc (d + 6) sender caller token "transfer" [.uint a, .principal p, .principal q, memo.elim .none .some] s).Sat fun v s' =>
-      (v = .ok (.bool true) ∧ (p = sender ∨ p = caller) ∧ TokenMoved token "hBTC" s p q a s') ∨ (∃ e, v = .err e) ∧ s' = s :=
+      (v = .ok (.bool true) ∧ (p = sender ∨ p = caller) ∧ TokenMoved token "hBTC" s p q a s') ∨ (∃ e, v = .err (.uint e)) ∧ s' = s :=
   hbtc_transfer d ⟨sender, caller, caller⟩ a p q memo s h
 
 /-- `claim-owner`: only the waiting owner `q` can take over, and only once its time has come. -/

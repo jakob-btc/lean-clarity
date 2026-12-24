@@ -20,39 +20,8 @@ theorem NotLowered.tracks (R : Principal) {cells : List Cell} (h : .ft sbtc "sbt
   trans := Nat.le_trans
 
 theorem direct_transfer (R : Principal) (d : Nat) (inter : Bool) (ctx : Ctx) (args : List Value) (s : State) (ho : ctx.Outside [R])
-    (hi : inter = true ∨ ctx.self = sbtc) : (callN hbtc d inter ctx sbtc "transfer" args s).Leaves (NotLowered R s) := by
-  refine deeper 1 ?_
-  have run : ∀ u v, u ≠ R → v ≠ R → (callN hbtc (d + 1) true ⟨u, v, v⟩ sbtc "transfer" args s).Leaves (NotLowered R s) := by
-    intro u v hu hv
-    refine callN_takes (Nat.le_refl _) fun fd hf hl ht => ?_
-    simp only [clar_find, Option.some.injEq] at hf
-    subst hf
-    rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;>
-      simp only [List.length_cons, List.length_nil, Nat.reduceAdd, reduceCtorEq, Nat.reduceEqDiff] at hl
-    simp only [takes, Bool.and_eq_true, clar_typed] at ht
-    obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, hm, -⟩ := ht
-    have k : ∃ memo : Option Value, m = memo.elim .none .some := by
-      rcases hm with rfl | ⟨b, rfl, -⟩
-      · exact ⟨none, rfl⟩
-      · exact ⟨some b, rfl⟩
-    obtain ⟨memo, rfl⟩ := k
-    refine Out.Sat.leaves (sbtc_transfer d ⟨u, v, v⟩ a p q memo s) (by decide +kernel) ?_ (Nat.le_refl _)
-    rintro w t (⟨-, hp, m⟩ | ⟨⟨-, rfl⟩, -⟩)
-    · have : R ≠ p := by rcases hp with rfl | rfl <;> first | exact Ne.symm hu | exact Ne.symm hv
-      show s.ft sbtc "sbtc-token" R ≤ t.ft sbtc "sbtc-token" R
-      rw [m.ft]
-      by_cases e : R = q
-      · subst e; rw [ite_eq_left ⟨rfl, rfl, rfl⟩]; exact Nat.le_add_right _ _
-      · rw [ite_eq_right (fun h => e h.2.2), ite_eq_right (fun h => this h.2.2)]; exact Nat.le_refl _
-    · exact Nat.le_refl _
-  obtain ⟨u, v, x⟩ := ctx
-  simp only [Ctx.Outside, List.mem_singleton] at ho
-  cases inter
-  · obtain rfl : x = sbtc := by simpa using hi
-    have := run u v ho.1 ho.2.1
-    rwa [callN_ext _ _ _ _ _ _ _ (by decide +kernel)] at this
-  · have := run u x ho.1 ho.2.2
-    rw [callN_ext _ _ _ _ _ _ _ (by decide +kernel)] at this ⊢; exact this
+    (hi : inter = true ∨ ctx.self = sbtc) : (callN hbtc d inter ctx sbtc "transfer" args s).Leaves (NotLowered R s) :=
+  sbtc_correct.leaves trivial hi (Nat.le_refl _) fun _ _ _ _ hm m => m.kept (sender_outside ho hm)
 
 def manyLimits (R : Principal) : Limits where
   cells := []

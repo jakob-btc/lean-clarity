@@ -62,6 +62,9 @@ The others assume part of that, and a little more:
 The *displayed* price is what `get-share-price` returns, rounded down to eight decimals (`price_is_share_price`). The
 *exact* price is net assets divided by shares, without rounding.
 
+[`Tokens.lean`](Hermetica/Tokens.lean) proves that sBTC and hBTC are correct standard tokens: a transfer moves exactly the given amount or
+changes nothing, and only the sender can make it, as the signer or the direct caller.
+
 Each statement also says what stays the same: other contract variables, token balances, roles and map entries.
 Otherwise the call returns an error or aborts. For settling, rewards and deposits, the `…_transaction` theorems say the same of what
 a user's transaction leaves behind: a failed one changes nothing. The proofs also show that the model always has an answer

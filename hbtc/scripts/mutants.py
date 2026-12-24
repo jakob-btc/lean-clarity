@@ -49,6 +49,8 @@ CONTRACT = [
     ("claims: anyone may send another's payout to Bitcoin", VAULT, "(asserts! (is-eq tx-sender (get user claim)) ERR_NOT_AUTHORIZED)", "true", "(define-private (redeem-peg-out-iter"),
     ("claims: funding doesn't pay the vault", VAULT, "transfer sbtc-token assets current-contract", "transfer sbtc-token assets fee-collector", ""),
     ("hBTC: anyone may move anyone's coins", TOKEN, "(asserts! (or (is-eq sender tx-sender) (is-eq sender contract-caller)) ERR_NOT_AUTHORIZED)", "true", "(define-public (transfer"),
+    ("hBTC: a transfer burns a coin of the sender", TOKEN, "(match memo val (print val) 0x)", "(try! (ft-burn? hBTC u1 sender))", "(define-public (transfer "),
+    ("hBTC: the balance is reported as zero", TOKEN, "(ok (ft-get-balance hBTC account))", "(ok (if (is-eq account account) u0 u1))", ""),
     ("hq: anyone may claim ownership", HQ, "(asserts! (is-eq next contract-caller) ERR_NOT_NEXT_OWNER)", "true", "(define-public (claim-owner"),
     ("hq: ownership can be claimed early", HQ, "(try! (check-timelock (get ts entry)))", "true", "(define-public (claim-owner"),
     ("access: anyone may set the deposit cap", STATE, "(try! (contract-call? .hq-v1 check-is-owner contract-caller))", "true", "(define-public (set-deposit-cap"),
