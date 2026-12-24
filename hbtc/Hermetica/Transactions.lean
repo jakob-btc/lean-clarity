@@ -170,34 +170,32 @@ namespace Example
 
 def user : Principal := .standard 7
 
-def state : State where
-  var c n :=
-    if c = hq then (if n = "protocol-enabled" then some (.bool true) else none)
-    else if c = accounts then
-      if n ∈ boolVars ∨ n ∈ ["request-redeem-enabled", "redeem-enabled"] then some (.bool true)
-      else (([("total-assets", 1000000000), ("pending-fees", 300000), ("pending-rf", 200000), ("mgmt-fee", 500),
-        ("perf-fee", 1000), ("max-reward", 100), ("max-deviation", 100),
-        ("deposit-cap", 2000000000), ("claim-id", 0), ("cooldown", 0), ("express-cooldown", 0),
-        ("exit-fee", 0), ("express-fee", 0), ("min-redeem", 0)] : List (String × Nat)).lookup n).elim
-          (if n ∈ uintVars then some (.uint 0) else none) (fun x => some (.uint x))
-    else if c = blacklist ∨ c = token then some (.bool false)
-    else none
-  map c n k :=
-    if c = hq ∧ n = "roles" then some (.tuple [("active", .bool true)])
-    else if c = accounts ∧ n = "assets" ∧ k = assetKey sbtc then
-      some (.tuple [("active", .bool true), ("is-stablecoin", .bool false), ("max-slippage", .uint 0),
-        ("price-feed-id", .buff []), ("token-base", .uint 100000000)])
-    else none
-  ft c t p :=
+/-- The numbers that aren't zero. -/
+def numbers : List (String × Nat) := [("total-assets", 1000000000), ("pending-fees", 300000), ("pending-rf", 200000), ("mgmt-fee", 500),
+  ("perf-fee", 1000), ("max-reward", 100), ("max-deviation", 100), ("deposit-cap", 2000000000)]
+def off : List String := ["express-enabled", "express-limit-enabled"]
+/-- Whoever may act here: the user, in every role, and the contracts that need the protocol role. -/
+def roles : List (Nat × Principal) := [1, 2, 3, 4, 5, 6].map (·, user) ++ [vault, controller, accounts, reserve, reserveFund, feeCollector].map (6, ·)
+
+/-- Everything is switched on, and there are funds. -/
+def setUp : State :=
+  let s := uintVars.foldl (fun s n => s.setVar accounts n (.uint ((numbers.lookup n).getD 0))) deployed
+  let s := boolVars.foldl (fun s n => s.setVar accounts n (.bool (!off.contains n))) s
+  let s := [(hq, "protocol-enabled", true), (blacklist, "soft-blacklist-enabled", false), (blacklist, "full-blacklist-enabled", false),
+    (token, "blacklist-enabled", false)].foldl (fun s x => s.setVar x.1 x.2.1 (.bool x.2.2)) s
+  let s := roles.foldl (fun s r => s.setMap hq "roles" (roleKey r.1 r.2) (some (.tuple [("active", .bool true)]))) s
+  s.setMap accounts "assets" (assetKey sbtc) (some (.tuple [("active", .bool true), ("is-stablecoin", .bool false), ("max-slippage", .uint 0),
+    ("price-feed-id", .buff []), ("token-base", .uint 100000000)]))
+
+def state : State := { setUp with
+  ft := fun c t p =>
     if c = sbtc ∧ t = "sbtc-token" then
       if p = reserve then 900000000 else if p = reserveFund then 5000000 else if p = user then 60000 else 0
     else 0
-  supply c t := if c = token ∧ t = "hBTC" then 950000000 else 0
-  moved := []
-  events := []
+  supply := fun c t => if c = token ∧ t = "hBTC" then 950000000 else 0
   time := 1800000000
   height := 1
-  burnHeight := 1
+  burnHeight := 1 }
 
 def after (f : String) (args : List Value) : Option Value × State :=
   (transact hbtc 64 user controller f args state).result state
@@ -256,11 +254,9 @@ def many (ids : List Nat) := next two "fund-claim-many" [.list (ids.map .uint)]
 #guard (many [1, 1]).1 = some (.err (.uint 103005))
 
 /-- 1000 sats and 700 shares, `n` of which are in claim 1. -/
-def small (n : Nat) : State := { state with
-  var := fun c m => if c = accounts ∧ m = "total-assets" then some (.uint 1000)
-    else if c = accounts ∧ (m = "pending-fees" ∨ m = "pending-rf") then some (.uint 0) else state.var c m
-  map := fun c m k => if c = vault ∧ m = "claims" ∧ k = claimKey 1 then
-      some (Claim.value ⟨user, n, none, none, none, 0, 0, false⟩) else state.map c m k
+def small (n : Nat) : State := {
+  (((state.setVar accounts "total-assets" (.uint 1000)).setVar accounts "pending-fees" (.uint 0)).setVar accounts "pending-rf" (.uint 0)).setMap
+    vault "claims" (claimKey 1) (some (Claim.value ⟨user, n, none, none, none, 0, 0, false⟩)) with
   ft := fun c t p => if c = token ∧ p = vault then n else state.ft c t p
   supply := fun c t => if c = token ∧ t = "hBTC" then 700 else 0 }
 
@@ -310,35 +306,29 @@ def shortGain := (transact hbtc 64 user controller "log-reward" [.uint 1000, .bo
 theorem covered : Covered state 1000000 false :=
   ⟨by simp, by decide +kernel⟩
 
+theorem _root_.Hermetica.Typed.fold {α : Type} {f : State → α → State} : ∀ {l : List α} {s : State}, Typed s →
+    (∀ s, ∀ x ∈ l, Typed s → Typed (f s x)) → Typed (l.foldl f s)
+  | [], _, h, _ => h
+  | x :: _, _, h, hf => (hf _ x (.head _) h).fold fun s y hy => hf s y (.tail _ hy)
+
 /-- The example state meets the theorems' assumption. -/
 theorem typed : Typed state := by
-  refine ⟨?_, ?_, ⟨true, by decide⟩, fun k => .inr ⟨true, rfl⟩, fun k => ?_, fun k => .inl rfl, ⟨false, by decide⟩,
-    ⟨false, by decide⟩, fun k => .inl rfl⟩
-  · intro n hn
-    simp only [uintVars, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> exact ⟨_, rfl⟩
-  · intro n hn
-    simp only [boolVars, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with h | h | h | h <;> subst h <;> exact ⟨_, rfl⟩
-  · by_cases e : k = assetKey sbtc
-    · exact .inr ⟨true, false, 0, [], 100000000, by simp [state, e]⟩
-    · exact .inl (by simp [state, e])
+  refine Typed.congr (s := setUp) ?_ rfl rfl
+  refine World.Typed.setMap (Typed.fold (Typed.fold (Typed.fold (Typed.fold deployed_typed ?_) ?_) ?_) ?_) ?_
+  · exact fun s n hn h => h.set n _ hn
+  · exact fun s n hn h => h.setBool _ (bool_type n hn)
+  · intro s x hx h
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+    rcases hx with rfl | rfl | rfl | rfl <;> exact h.setBool _ (by decide +kernel)
+  · intro s r _ h
+    refine World.Typed.setMap h fun t u v ht hv => ?_
+    cases (show hbtc.mapType hq "roles" = _ from rfl).symm.trans ht; cases hv; exact ⟨rfl, rfl⟩
+  · intro t u v ht hv
+    cases (show hbtc.mapType accounts "assets" = _ from rfl).symm.trans ht; cases hv; exact ⟨rfl, rfl⟩
 
 /-- So do the small ones. -/
-theorem small_typed (n : Nat) : Typed (small n) := by
-  refine ⟨?_, ?_, typed.enabled, fun k => .inr ⟨true, by simp [small, state]⟩, fun k => ?_, fun k => ?_, typed.soft, typed.full, fun k => .inl ?_⟩
-  · intro n hn
-    simp only [uintVars, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with h | h | h | h | h | h | h | h | h | h | h | h | h | h | h <;> subst h <;> exact ⟨_, rfl⟩
-  · intro n hn
-    simp only [boolVars, List.mem_cons, List.not_mem_nil, or_false] at hn
-    rcases hn with h | h | h | h <;> subst h <;> exact ⟨_, rfl⟩
-  · have e : accounts ≠ vault := by decide
-    simpa [small, e] using typed.assets k
-  · by_cases e : k = claimKey 1
-    · exact .inr ⟨⟨user, n, none, none, none, 0, 0, false⟩, by simp only [small, e, and_self, ite_true]⟩
-    · exact .inl (by simp [small, state, e])
-  · simp [small, state]
+theorem small_typed (n : Nat) : Typed (small n) :=
+  (((typed.set _ 1000 (by decide)).set _ 0 (by decide)).set _ 0 (by decide)).setClaim 1 ⟨user, n, none, none, none, 0, 0, false⟩ |>.congr rfl rfl
 
 check_axioms small_typed
 check_axioms covered

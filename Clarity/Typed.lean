@@ -182,6 +182,31 @@ theorem typed_kept (w : World) : KeptIf w.opAsDeclared w.Typed where
       | exact ⟨h1, fun p n t ht => h2 p n t ht _ (.head _)⟩
       | trivial
 
+/-- Whatever holds of a call with arguments of the declared types holds of every call, if it holds of one that changes nothing. -/
+theorem _root_.Clarity.callN_takes {P : State → Prop} {d : Nat} {ctx : Ctx} {p : Principal} {f : String} {args : List Value}
+    (hs : P s) (h : ∀ fd, w.find p f = some fd → fd.params.length = args.length → takes fd.types args = true →
+      (callN w d true ctx p f args s).Leaves P) : (callN w d true ctx p f args s).Leaves P := by
+  cases d with
+  | zero => rw [callN_zero]; trivial
+  | succ d =>
+    cases hf : w.find p f with
+    | none => rw [callN_succ, hf]; trivial
+    | some fd =>
+      cases hb : bindParams fd.params args with
+      | none =>
+        rw [callN_succ, hf]; dsimp only
+        split
+        · trivial
+        · rw [hb]; trivial
+      | some env =>
+        cases ht : takes fd.types args with
+        | true => exact h fd hf (bindParams_length hb) ht
+        | false =>
+          rw [callN_succ, hf]; dsimp only
+          split
+          · trivial
+          · rw [hb]; simp only [ht, Bool.false_eq_true, ite_false]; exact hs
+
 section
 variable (hw : w.asDeclared = true)
 include hw
@@ -342,6 +367,14 @@ theorem holds_tuple {t : Shape} {fs : List (String × Value)} : t.holds (.tuple 
   cases v with
   | tuple fs => cases fs <;> simp [holds, holdsFields]
   | _ => simp [holds]
+/-- A list of numbers. -/
+theorem holdsAll_uint : ∀ {l : List Value}, Shape.uint.holdsAll l = true → ∃ ns : List Nat, l = ns.map .uint
+  | [], _ => ⟨[], rfl⟩
+  | v :: vs, h => by
+    simp only [holdsAll, Bool.and_eq_true] at h
+    obtain ⟨n, rfl⟩ := holds_uint.1 h.1
+    obtain ⟨ns, rfl⟩ := holdsAll_uint h.2
+    exact ⟨n :: ns, rfl⟩
 end Shape
 
 end Clarity

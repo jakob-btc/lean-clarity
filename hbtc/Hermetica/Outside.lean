@@ -147,7 +147,7 @@ theorem outside_checked : (table.all fun r => r.contract == vault || r.fns.all f
   decide +kernel
 
 theorem gated_fails {p : Principal} {f : String} (hf : (p, f) ∈ gated) (d : Nat) (sender caller : Principal) (args : List Value) (s : State)
-    (h : RolesOk s) (hn : ¬ Role.protocol.holds s caller) :
+    (h : Typed s) (hn : ¬ Role.protocol.holds s caller) :
     (contractCall hbtc d sender caller p f args s).Leaves (· = s) := by
   have key : (gated.all fun g => guardedBy hbtc g.1 g.2 Role.protocol.check &&
       (hbtc.find g.1 g.2).all (·.kind == .pub)) = true := by decide +kernel
@@ -160,7 +160,7 @@ theorem gated_fails {p : Principal} {f : String} (hf : (p, f) ∈ gated) (d : Na
 
 /-- **Nobody else can touch the vault's coins or claims.** -/
 theorem outside {r : Row} (hr : r ∈ table) (hv : r.contract ≠ vault) {f : String} (hf : f ∈ r.fns) (d : Nat)
-    (sender caller : Principal) (hs : sender ≠ vault) (hc : caller ≠ vault) (args : List Value) (s : State) (h : RolesOk s)
+    (sender caller : Principal) (hs : sender ≠ vault) (hc : caller ≠ vault) (args : List Value) (s : State) (h : Typed s)
     (hn : (r.contract, f) ∈ gated → ¬ Role.protocol.holds s caller) :
     (contractCall hbtc d sender caller r.contract f args s).Leaves (VaultKept s) := by
   have := List.all_eq_true.1 outside_checked r hr
