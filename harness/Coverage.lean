@@ -32,7 +32,7 @@ partial def brief : Expr → String
   | .var n => n
   | .op (.get f) es => s!"(get {f}{args es})"
   | .op (.varGet n) _ => s!"(var-get {n})"
-  | .op (.mapGet n) es => s!"(map-get? {n}{args es})"
+  | .op (.mapGet n _) es => s!"(map-get? {n}{args es})"
   | .op o es => s!"({((reprStr o).replace "Clarity.Op." "")}{args es})"
   | .call f es => s!"({f}{args es})"
   | .callContract (.contract _ c) f es => s!"({c} {f}{args es})"
@@ -140,11 +140,11 @@ def opClass (o : Op) (args : List Value) (out : Out Value) : String :=
     | .get _, [x], _ => valueClass x
     | .unwrapPanic, [x], _ => valueClass x
     | .ftTransfer _, _, .err (.uint n) | .ftMint .., _, .err (.uint n) | .ftBurn _, _, .err (.uint n)
-    | .nftTransfer _, _, .err (.uint n) | .nftMint _, _, .err (.uint n) | .nftBurn _, _, .err (.uint n)
+    | .nftTransfer .., _, .err (.uint n) | .nftMint .., _, .err (.uint n) | .nftBurn .., _, .err (.uint n)
     | .stxTransfer, _, .err (.uint n) | .stxBurn, _, .err (.uint n) | .contractHash, _, .err (.uint n)
     | .pure .k1Recover, _, .err (.uint n) | .pure .bitcoinOutput, _, .err (.uint n)
     | .pure (.construct _), _, .err (.tuple (("error_code", .uint n) :: _)) => s!"err {n}"
-    | .mkSome, _, _ | .mkOk, _, _ | .mkErr, _, _ | .varGet _, _, _ | .varSet _, _, _ | .mapSet _, _, _ | .print, _, _
+    | .mkSome, _, _ | .mkOk, _, _ | .mkErr, _, _ | .varGet _, _, _ | .varSet .., _, _ | .mapSet .., _, _ | .print, _, _
     | .unwrapErrPanic, _, _ => "value"
     | _, _, _ => valueClass v
   | .abort .overflow _ => "overflow"

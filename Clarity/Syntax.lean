@@ -129,14 +129,16 @@ inductive Op where
   -- options, responses, tuples, lists
   | mkSome | mkOk | mkErr | isSome | isNone | isOk | isErr | defaultTo | unwrapPanic | unwrapErrPanic
   | get (field : String) | merge | mkList | len | buffToUint
-  -- storage of the current contract
-  | varGet (name : String) | varSet (name : String)
-  | mapGet (name : String) | mapSet (name : String) | mapInsert (name : String) | mapDelete (name : String)
+  -- storage of the current contract, with the declared types that the VM checks when it runs
+  | varGet (name : String) | varSet (name : String) (type : Shape)
+  | mapGet (name : String) (key : Shape) | mapSet (name : String) (key value : Shape) | mapInsert (name : String) (key value : Shape)
+  | mapDelete (name : String) (key : Shape)
   -- fungible tokens of the current contract
   | ftBalance (token : String) | ftSupply (token : String)
   | ftTransfer (token : String) | ftMint (token : String) (cap : Option Nat) | ftBurn (token : String)
-  -- non-fungible tokens of the current contract
-  | nftOwner (token : String) | nftMint (token : String) | nftTransfer (token : String) | nftBurn (token : String)
+  -- non-fungible tokens of the current contract, with the type of their identifiers
+  | nftOwner (token : String) (id : Shape) | nftMint (token : String) (id : Shape) | nftTransfer (token : String) (id : Shape)
+  | nftBurn (token : String) (id : Shape)
   -- STX
   | stxBalance | stxTransfer | stxBurn
   -- context
@@ -232,11 +234,11 @@ deriving Repr, Inhabited, BEq, Lean.ToExpr
 structure Decls where
   /-- The parameters of each function. -/
   params : List (String × List Shape) := []
-  vars : List (String × Ty) := []
+  vars : List (String × Shape) := []
   /-- Key and value. -/
-  maps : List (String × Ty × Ty) := []
+  maps : List (String × Shape × Shape) := []
   /-- The identifiers of its non-fungible tokens. -/
-  nfts : List (String × Ty) := []
+  nfts : List (String × Shape) := []
   /-- The traits it defines: the parameters and result of each function. -/
   traits : List (String × List (String × List Shape × Shape)) := []
   /-- The traits it says it implements, with `impl-trait`. -/
@@ -249,7 +251,8 @@ structure Contract where
   /-- What deployment evaluates, in the VM's order: a data variable's initial value, with its name, or an
   expression at the top level, without one. -/
   init : List (Option String × Expr)
-  /-- Of these, a run depends only on the types of functions and on traits, for a call through a trait. -/
+  /-- Of these, a run depends on the types of functions and on traits, for a call through a trait, and a deployment on the types
+  of data variables. -/
   decls : Decls := {}
 deriving Repr, Inhabited
 

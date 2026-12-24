@@ -275,6 +275,7 @@ theorem Out.Sat.leaves {w d inter ctx p f args s} {Q : Value → State → Prop}
 attribute [clar] eval evalArgs foldVals mapVals filterVals evalOp arith step arithInt stepInt fits before allEq finish bindParams
   lookup transact mkFields insertField mergeFields evalPure overCap
   Shape.holds Shape.holdsAll Shape.holdsFields
+  List.length_cons List.length_nil
   mkAllowances hasAll exceeded firstViolation violation covers movedTotal nftViolation nftAllowed nftOutside
   stxViolation stxExceeded stxTotal minOpt
 
@@ -435,8 +436,8 @@ attribute [clar] ite_true ite_false
 
 syntax "clar_step" ("[" (Lean.Parser.Tactic.simpStar <|> Lean.Parser.Tactic.simpErase <|> Lean.Parser.Tactic.simpLemma),* "]")? : tactic
 macro_rules
-  | `(tactic| clar_step) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, ↓reduceIte])
-  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, ↓reduceIte, $ls,*])
+  | `(tactic| clar_step) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte])
+  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
 
 /-- Succeeds while a run is unfinished: the goal is `x.Sat Q` or `x.Leaves P`. -/
 elab "clar_open" : tactic => do

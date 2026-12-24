@@ -323,20 +323,28 @@ def evalOp (ctx : Ctx) (o : Op) (args : List Value) (s : State) : Out Value :=
     match s.var ctx.self n with
     | some v => .ok v s
     | none => .stuck (.illTyped "no such data variable")
-  | .varSet n, [v] => .ok (.bool true) (s.setVar ctx.self n v)
-  | .mapGet n, [k] =>
-    match s.map ctx.self n k with
-    | some v => .ok (.some v) s
-    | none => .ok .none s
-  | .mapSet n, [k, v] => .ok (.bool true) (s.setMap ctx.self n k (some v))
-  | .mapInsert n, [k, v] =>
-    match s.map ctx.self n k with
-    | some _ => .ok (.bool false) s
-    | none => .ok (.bool true) (s.setMap ctx.self n k (some v))
-  | .mapDelete n, [k] =>
-    match s.map ctx.self n k with
-    | some _ => .ok (.bool true) (s.setMap ctx.self n k none)
-    | none => .ok (.bool false) s
+  -- the VM checks what it is given against the declared type, before anything else
+  | .varSet n t, [v] => if t.holds v = true then .ok (.bool true) (s.setVar ctx.self n v) else .abort .check s
+  | .mapGet n t, [k] =>
+    if t.holds k = true then
+      match s.map ctx.self n k with
+      | some v => .ok (.some v) s
+      | none => .ok .none s
+    else .abort .check s
+  | .mapSet n t u, [k, v] =>
+    if t.holds k = true ∧ u.holds v = true then .ok (.bool true) (s.setMap ctx.self n k (some v)) else .abort .check s
+  | .mapInsert n t u, [k, v] =>
+    if t.holds k = true ∧ u.holds v = true then
+      match s.map ctx.self n k with
+      | some _ => .ok (.bool false) s
+      | none => .ok (.bool true) (s.setMap ctx.self n k (some v))
+    else .abort .check s
+  | .mapDelete n t, [k] =>
+    if t.holds k = true then
+      match s.map ctx.self n k with
+      | some _ => .ok (.bool true) (s.setMap ctx.self n k none)
+      | none => .ok (.bool false) s
+    else .abort .check s
   | .ftBalance t, [.principal p] => .ok (.uint (s.ft ctx.self t p)) s
   | .ftSupply t, [] => .ok (.uint (s.supply ctx.self t)) s
   | .ftTransfer t, [.uint a, .principal src, .principal dst] =>
@@ -366,27 +374,35 @@ def evalOp (ctx : Ctx) (o : Op) (args : List Value) (s : State) : Out Value :=
         (((s.setSupply ctx.self t (s.supply ctx.self t - a)).setFt ctx.self t src
           (s.ft ctx.self t src - a)).move src ctx.self t a)
     else .abort .underflow s
-  | .nftOwner t, [i] =>
-    match s.nft ctx.self t i with
-    | some p => .ok (.some (.principal p)) s
-    | none => .ok .none s
-  | .nftMint t, [i, .principal dst] =>
-    match s.nft ctx.self t i with
-    | some _ => .ok (.err (.uint 1)) s
-    | none => .ok (.ok (.bool true)) (s.setNft ctx.self t i (some dst))
-  | .nftTransfer t, [i, .principal src, .principal dst] =>
-    if src = dst then .ok (.err (.uint 2)) s else
-    match s.nft ctx.self t i with
-    | some p =>
-      if p = src then .ok (.ok (.bool true)) ((s.setNft ctx.self t i (some dst)).moveNft src ctx.self t i)
-      else .ok (.err (.uint 1)) s
-    | none => .ok (.err (.uint 3)) s
-  | .nftBurn t, [i, .principal src] =>
-    match s.nft ctx.self t i with
-    | some p =>
-      if p = src then .ok (.ok (.bool true)) ((s.setNft ctx.self t i none).moveNft src ctx.self t i)
-      else .ok (.err (.uint 1)) s
-    | none => .ok (.err (.uint 3)) s
+  | .nftOwner t u, [i] =>
+    if u.holds i = true then
+      match s.nft ctx.self t i with
+      | some p => .ok (.some (.principal p)) s
+      | none => .ok .none s
+    else .abort .check s
+  | .nftMint t u, [i, .principal dst] =>
+    if u.holds i = true then
+      match s.nft ctx.self t i with
+      | some _ => .ok (.err (.uint 1)) s
+      | none => .ok (.ok (.bool true)) (s.setNft ctx.self t i (some dst))
+    else .abort .check s
+  | .nftTransfer t u, [i, .principal src, .principal dst] =>
+    if u.holds i = true then
+      if src = dst then .ok (.err (.uint 2)) s else
+      match s.nft ctx.self t i with
+      | some p =>
+        if p = src then .ok (.ok (.bool true)) ((s.setNft ctx.self t i (some dst)).moveNft src ctx.self t i)
+        else .ok (.err (.uint 1)) s
+      | none => .ok (.err (.uint 3)) s
+    else .abort .check s
+  | .nftBurn t u, [i, .principal src] =>
+    if u.holds i = true then
+      match s.nft ctx.self t i with
+      | some p =>
+        if p = src then .ok (.ok (.bool true)) ((s.setNft ctx.self t i none).moveNft src ctx.self t i)
+        else .ok (.err (.uint 1)) s
+      | none => .ok (.err (.uint 3)) s
+    else .abort .check s
   | .stxBalance, [.principal p] => .ok (.uint (s.stx p)) s
   -- the memo, if there is one, only goes into an event
   | .stxTransfer, .uint a :: .principal src :: .principal dst :: _ =>
@@ -720,7 +736,10 @@ where
     | [], s => .ok () s
     | (n, e) :: rest, s =>
       (eval ⟨callN w depth, w.fit⟩ ⟨sender, sender, c.id⟩ [] e s).bind fun v s =>
-        go rest (match n with | some n => s.setVar c.id n v | none => s)
+        match n with
+        | none => go rest s
+        -- a constant that is set at deployment has no declared type
+        | some n => if (lookup c.decls.vars n).all (·.holds v) = true then go rest (s.setVar c.id n v) else .abort .check s
 
 /-- What a transaction leaves behind: its changes on `ok`, otherwise nothing. -/
 def Out.result (s : State) : Out Value → Option Value × State

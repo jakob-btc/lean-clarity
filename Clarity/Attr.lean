@@ -9,6 +9,8 @@ register_simp_attr clar_find
 register_simp_attr clar
 /-- Specifications of functions already proved, used instead of running them again. -/
 register_simp_attr clar_spec
+/-- What a value of a declared type looks like. -/
+register_simp_attr clar_typed
 
 /-- Functions that `clar_step` leaves as calls, written `contract.function`, because a proof uses their
 specification instead. -/
