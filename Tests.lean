@@ -325,6 +325,7 @@ def answers : List (String × Report.Findings) := match load "(define-data-var o
     (define-public (admit (who principal)) (begin (asserts! (is-eq tx-sender (var-get owner)) (err u1)) (ok (map-set admins who true))))
     (define-public (vet (who principal)) (begin (asserts! (match (if (is-eq tx-sender (var-get owner)) (some u1) none) y true false) (err u1))
       (ok (map-set admins who true))))
+    (define-public (reset) (ok (map-set admins .boss true)))
     (define-public (sweep) (begin (unwrap! (map-get? admins tx-sender) (err u2)) (pay tx-sender u1)))
     (define-public (either-one (a principal) (b principal) (x bool)) (begin (asserts! (is-eq tx-sender a) (err u1)) (ft-transfer? gold u1 (if x a b) tx-sender)))
     (define-public (let-go (c <t>)) (as-contract? ((with-all-assets-unsafe)) (try! (contract-call? c ping))))
@@ -351,6 +352,6 @@ def me : Principal := .contract 5 "t"
 #guard says "never" fun a => a.never && !a.matters
 -- anyone can stake, so an entry in `stakes` is no permission, and nor is one in `vips` or `seconds`. One in `admins` is
 #guard (answers.filter fun a => a.2.look (Report.open_ (answers.map (·.2)))).map (·.1) = ["seize", "unstake", "mint", "move", "ask", "pay-many", "capped", "register",
-  "second", "vet", "either-one", "let-go", "rated"]
+  "second", "vet", "reset", "either-one", "let-go", "rated"]
 
 end Tests

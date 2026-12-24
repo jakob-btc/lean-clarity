@@ -236,7 +236,7 @@ function answers(dir, real) {
       const payers = new Set([...s.moved, ...s.nftMoved, ...s.stxMoved].map(([who]) => who).filter((who) => who !== s.sender));
       total.paid += payers.size;
       const listed = (who) => answer.moves.some((m) => m.includes(" of an address from ") ||
-        (key(who) === key(s.contract) ? m.endsWith(" of the contract") : who.includes(".") && new RegExp(`[ .]${who.split(".")[1]}$`).test(m)));
+        (key(who) === key(s.contract) ? / of the contract(,|$)/.test(m) : who.includes(".") && new RegExp(`[ .]${who.split(".")[1]}(,|$)`).test(m)));
       const missing = [...payers].filter((who) => !listed(who));
       if (missing.length && !answer.complete) total.unsure += missing.length;
       else if (missing.length || answer.neverSucceeds) { total.wrong++; console.log(`wrong: ${s.contract}.${s.fn} ${missing}`); }

@@ -4,7 +4,7 @@ How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples
 
 ## Look at your contracts first
 
-This needs no proofs. It says which contracts of a Clarinet project the model can run, and answers four questions about each public
+This needs no proofs. It says which contracts of a Clarinet project the model can run, and answers these questions about each public
 function:
 
 ```bash
@@ -30,7 +30,7 @@ lake exe clarity check Clarinet.toml
 | `who` | who can call it with success | A limit that it names, or "nobody", has a proof, `callN_onlyFor`. That "anyone" can call isn't proven |
 | `changes` | everything it could change, for any caller and arguments | Proven by `callN_changesOnly`, unless there is a line `unsure` |
 | `moves`, `mints` | whose tokens and STX it could move, other than the caller's own, and which tokens it could create | Read from the source and tested, not proven |
-| `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do | Read from the source, not proven |
+| `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do. It is a place to look if the caller names it | Read from the source, not proven |
 | `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | Read from the source, not proven |
 
 At the end it lists the places to look first: functions that move money, mint, choose a setting or act for the caller's contract, and for
@@ -42,6 +42,8 @@ It can also miss a place:
 - A line such as `only if check-is-owner accepts tx-sender` says nothing until you have read that check. These checks are listed at the end.
 - If a function compares the caller with the address that pays, as the standard `transfer` does, it isn't listed. Whether the comparison
   is enforced isn't checked.
+- If a function that adds admins compares its caller with something, but doesn't enforce it, that function is listed. The functions that only
+  admins can call aren't.
 - A token that the caller names can be a hostile contract. Called with `as-contract`, it can take anything that the contract has.
 
 The command uses the contracts that `clarinet` has downloaded for the project, in `.cache/requirements`. `--json` prints the answers for

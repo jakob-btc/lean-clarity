@@ -177,7 +177,7 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   | .varSet n _, [v] => write (.var p n) [v]; return {}
   | .mapSet n .., [k, v] | .mapInsert n .., [k, v] =>
     if k.from_.contains .caller then modify fun s => { s with joins := add s.joins (.map p n) }
-    else if k.from_.all (fun | .arg _ => true | _ => false) then modify fun s => { s with admits := add s.admits (.map p n) }
+    else if !k.from_.isEmpty && k.from_.all (fun | .arg _ => true | _ => false) then modify fun s => { s with admits := add s.admits (.map p n) }
     write (.map p n) [k, v]; return {}
   | .mapDelete n _, [k] => write (.map p n) [k]; return {}
   | .ftTransfer t, _ :: a :: _ | .ftBurn t, _ :: a :: _ => pay h a (.ft p t); return {}
