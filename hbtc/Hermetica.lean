@@ -18,6 +18,7 @@ import Hermetica.Always
 import Hermetica.Callers
 import Hermetica.ClaimExamples
 import Hermetica.Timeline
+import Hermetica.DirectSbtc
 import Hermetica.Timelocks
 import Hermetica.Reserves
 import Hermetica.Losses

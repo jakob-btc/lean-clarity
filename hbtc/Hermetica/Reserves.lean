@@ -19,17 +19,16 @@ structure Payment (R q : Principal) (a : Nat) (s t : State) : Prop where
   enough : a ≤ spendable s R
   sats : ∀ p, spendable t p = if p = q then spendable s q + a else if p = R then spendable s R - a else spendable s p
 
-/-- What happens to the reserves' sBTC from `s` to `t`, step by step: what doesn't lower it, and payments that one of the `approved` makes
-to one of the `approved`. -/
+/-- What happens to the reserves' sBTC from `s` to `t`, step by step: what doesn't lower it, and payments to one of the `approved`. -/
 inductive Moves (approved : Principal → Prop) : State → State → Prop
   | others {s t : State} : (∀ R ∈ reserves, spendable s R ≤ spendable t R) → Moves approved s t
-  | pays {s t : State} {R payer q : Principal} {a : Nat} : R ∈ reserves → approved payer → approved q → Payment R q a s t → Moves approved s t
+  | pays {s t : State} {R q : Principal} {a : Nat} : R ∈ reserves → approved q → Payment R q a s t → Moves approved s t
   | trans {s t u : State} : Moves approved s t → Moves approved t u → Moves approved s u
 
 theorem Moves.mono {A B : Principal → Prop} (h : ∀ p, A p → B p) {s t : State} (m : Moves A s t) : Moves B s t := by
   induction m with
   | others k => exact .others k
-  | pays hR hp hq k => exact .pays hR (h _ hp) (h _ hq) k
+  | pays hR hq k => exact .pays hR (h _ hq) k
   | trans _ _ a b => exact .trans a b
 
 theorem Moves.refl {A : Principal → Prop} (s : State) : Moves A s s := .others fun _ _ => Nat.le_refl _
@@ -131,16 +130,16 @@ theorem auth_kept (d : Nat) (ctx : Ctx) (args : List Value) (s : State) :
 theorem token_kept (d : Nat) (ctx : Ctx) (args : List Value) (s : State) : (callN hbtc d true ctx token "transfer" args s).Leaves (Kept s) :=
   (callN_changesOnly (cells := [.ft token "hBTC"]) (by decide +kernel) ..).imp fun _ => (Kept.tracks (by decide +kernel)).only
 
-theorem Kept.paid {s s' t : State} {R payer q : Principal} {a : Nat} (hR : R ∈ reserves) (c : ChangedOnly [] s s')
-    (h1 : hasRole s.map 6 payer = true) (h2 : hasRole s.map 6 q = true) (hm : t.map = s'.map) (ha : a ≤ s'.ft sbtc "sbtc-token" R)
+theorem Kept.paid {s s' t : State} {R q : Principal} {a : Nat} (hR : R ∈ reserves) (c : ChangedOnly [] s s')
+    (h2 : hasRole s.map 6 q = true) (hm : t.map = s'.map) (ha : a ≤ s'.ft sbtc "sbtc-token" R)
     (hf : ∀ p, t.ft sbtc "sbtc-token" p = if p = q then s'.ft sbtc "sbtc-token" q + a else if p = R then s'.ft sbtc "sbtc-token" R - a else s'.ft sbtc "sbtc-token" p) :
     Kept s t := by
   have e := c.ft sbtc "sbtc-token" (by simp)
   have m : t.map hq = s.map hq := by rw [hm]; funext n; exact c.map _ _ (by simp)
   rw [e] at ha hf
-  exact fun _ => ⟨m, .pays hR h1 h2 ⟨ha, hf⟩⟩
+  exact fun _ => ⟨m, .pays hR h2 ⟨ha, hf⟩⟩
 
-theorem sbtc_pays {s s1 : State} {R payer q : Principal} (hR : R ∈ reserves) (c : ChangedOnly [] s s1) (h1 : hasRole s.map 6 payer = true)
+theorem sbtc_pays {s s1 : State} {R q : Principal} (hR : R ∈ reserves) (c : ChangedOnly [] s s1)
     (h2 : hasRole s.map 6 q = true) (d : Nat) (ctx : Ctx) (n : Nat) :
     (callN hbtc (d + 1) true ctx sbtc "transfer" [.uint n, .principal R, .principal q, .none] s1).Leaves (Kept s) := by
   have k := sbtc_transfer d ctx n R q none s1
@@ -149,7 +148,7 @@ theorem sbtc_pays {s s1 : State} {R payer q : Principal} (hR : R ∈ reserves) (
   cases x with
   | ok v t =>
     rcases k with ⟨-, -, m⟩ | ⟨⟨-, rfl⟩, -⟩
-    · exact .paid hR c h1 h2 m.map m.enough fun p => by simpa using m.ft sbtc "sbtc-token" p
+    · exact .paid hR c h2 m.map m.enough fun p => by simpa using m.ft sbtc "sbtc-token" p
     · exact (Kept.tracks (cells := []) rfl).only c
   | ret => exact k.elim
   | abort => cases callN_abort (by decide +kernel) hx; exact (Kept.tracks (cells := []) rfl).only c
@@ -238,7 +237,7 @@ theorem payment_kept (d : Nat) (R : Principal) (hR : R ∈ reserves) (inter : Bo
         first
         | refine Kept.close (kept _ (c1 _)) ((token_kept ..).imp fun _ => (kept _ (c2 _)).trans) fun w t k => ?_
           cases w <;> first | trivial | exact k
-        | refine Kept.close (kept _ (c1 _)) (Out.Leaves.bind (P := Kept s) (sbtc_pays hR' (c2 _) hh.1 hh.2 (d + 6) _ n) (fun w t _ k => ?_) fun _ => id)
+        | refine Kept.close (kept _ (c1 _)) (Out.Leaves.bind (P := Kept s) (sbtc_pays hR' (c2 _) hh.2 (d + 6) _ n) (fun w t _ k => ?_) fun _ => id)
             fun w t k => ?_
           · split <;> exact k
           · cases w <;> first | trivial | exact k
@@ -255,8 +254,8 @@ theorem reserves_checked : (table.all fun r => r.cells.all (· != .ft sbtc "sbtc
       r.fns.all fun f => staysWithin hbtc r.contract f (r.reserveLimits f)) = true := by
   decide +kernel
 
-/-- **Property 15.** Whatever anyone but the two reserves calls, with whatever arguments: the reserves' sBTC only leaves them in payments that
-a holder of the protocol role makes to a holder of the protocol role. -/
+/-- **Property 15.** Whatever anyone but the two reserves calls, with whatever arguments: the reserves' sBTC only leaves them in payments to
+holders of the protocol role. That only a holder can order one is property 8: `access` covers the reserves' `transfer`. -/
 theorem reserve_funds {r : Row} (hr : r ∈ table) {f : String} (hf : f ∈ r.fns) (d : Nat) (sender caller : Principal) (hs : sender ∉ reserves)
     (hc : caller ∉ reserves) (args : List Value) (s : State) (h : Typed s) :
     Moves (Role.protocol.holds s) s ((contractCall hbtc d sender caller r.contract f args s).result s).2 := by
@@ -305,6 +304,12 @@ theorem reserve_funds_over_time {s t : State} (h : Typed s) (day : 86400 ≤ not
       rwa [role_value s h, ← a_days_notice h day _ w before now, ← role_value u (before.typed h)]
     · exact .inr w
 
+/-- From deployment on, a day's notice needs no assumption. -/
+theorem reserve_funds_from_deployment {R : Rules} {s t : State} (since : Timeline R deployed s) (run : Timeline reserveRules s t)
+    (ht : t.time < s.time + 86400) : Moves (fun p => Role.protocol.holds s p ∨ pending s (.role 6 p) ≠ none) s t :=
+  reserve_funds_over_time (since.typed deployed_typed) (always_a_day deployed_typed deployed_day since) run ht
+
+check_axioms reserve_funds_from_deployment
 check_axioms reserve_funds
 check_axioms reserve_funds_over_time
 

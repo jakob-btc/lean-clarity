@@ -129,9 +129,9 @@ theorem price_step {r : Row} (hr : r ∈ table) {f : String} (hf : f ∈ r.fns) 
       · exact .refl _
 
 /-- What the cap assumes: a holder of the protocol role never calls the four `gated` functions itself, except from the contracts here, and
-there are shares all along. When the last share is burned there is no price, and the next deposit starts at 1 again. -/
-def lossRules : Rules where
-  states := fun s => 0 < shares s
+all along there are shares, the deviation limit is at most `limit`, and the update window at least `window`. When the last share is burned there is no price, and the next deposit starts at 1 again. -/
+def lossRules (limit window : Nat) : Rules where
+  states := fun s => 0 < shares s ∧ num s "max-deviation" ≤ limit ∧ window ≤ num s "update-window"
   calls := fun s _ caller f => f ∈ gated → ¬ Role.protocol.holds s caller
 
 /-- After `n` rewards of which no two were closer than `window`, each of which took at most `limit` off the price. -/
@@ -183,9 +183,8 @@ theorem losses {R : Rules} {s t : State} (hR : ∀ s u c f, R.calls s u c f → 
 /-- **Property 16.** From `s` to any later `t`, whatever anyone does: the displayed price falls by at most `limit` basis points, and just under
 one for rounding, per reward, and `n` rewards take at least `n - 1` update windows. `limit` is the highest deviation limit along the way, and
 `window` the shortest update window. -/
-theorem loss_cap {s t : State} (h : Typed s) (run : Timeline lossRules s t) (limit window : Nat)
-    (hs : ∀ u, Timeline lossRules s u → num u "max-deviation" ≤ limit ∧ window ≤ num u "update-window") : ∃ n, LossesUpTo limit window n s t := by
-  obtain ⟨n, a, b⟩ := losses (fun _ _ _ _ => id) h run t.time limit window (Nat.le_refl _) fun u k _ => ⟨k.holds, hs u k⟩
+theorem loss_cap {limit window : Nat} {s t : State} (h : Typed s) (run : Timeline (lossRules limit window) s t) : ∃ n, LossesUpTo limit window n s t := by
+  obtain ⟨n, a, b⟩ := losses (fun _ _ _ _ => id) h run t.time limit window (Nat.le_refl _) fun u k _ => k.holds
   refine ⟨n, a, ?_⟩
   rcases b with rfl | b
   · simp
@@ -204,10 +203,15 @@ theorem LossesUpTo.one {limit window n : Nat} {s t : State} (k : LossesUpTo limi
     simp only [show n + 2 - 1 = n + 1 from rfl] at b
     omega
 
+/-- The same assumptions, without those on the settings. -/
+def shareRules : Rules where
+  states := fun s => 0 < shares s
+  calls := fun s _ caller f => f ∈ gated → ¬ Role.protocol.holds s caller
+
 /-- **Properties 14 and 16 together.** In any 24 hours from `s`, the limit and the window are the ones at `s`, unless a change to one of them was
 already requested. So the cap on a day's losses is known a day ahead. -/
 theorem loss_cap_today {s t : State} (h : Typed s) (day : 86400 ≤ notice s) (h1 : pending s (.number "max-deviation" 2 (by decide)) = none)
-    (h2 : pending s (.number "update-window" 9 (by decide)) = none) (run : Timeline lossRules s t) (ht : t.time < s.time + 86400) :
+    (h2 : pending s (.number "update-window" 9 (by decide)) = none) (run : Timeline shareRules s t) (ht : t.time < s.time + 86400) :
     ∃ n, LossesUpTo (num s "max-deviation") (num s "update-window") n s t := by
   obtain ⟨n, a, b⟩ := losses (fun _ _ _ _ => id) h run t.time (num s "max-deviation") (num s "update-window") (Nat.le_refl _) fun u k hu => by
     have a := a_days_notice h day _ h1 k (by omega)
@@ -219,7 +223,14 @@ theorem loss_cap_today {s t : State} (h : Typed s) (day : 86400 ≤ notice s) (h
   · simp
   · omega
 
+/-- From deployment on, a day's notice needs no assumption. -/
+theorem loss_cap_today_from_deployment {R : Rules} {s t : State} (since : Timeline R deployed s)
+    (h1 : pending s (.number "max-deviation" 2 (by decide)) = none) (h2 : pending s (.number "update-window" 9 (by decide)) = none)
+    (run : Timeline shareRules s t) (ht : t.time < s.time + 86400) : ∃ n, LossesUpTo (num s "max-deviation") (num s "update-window") n s t :=
+  loss_cap_today (since.typed deployed_typed) (always_a_day deployed_typed deployed_day since) h1 h2 run ht
+
 check_axioms loss_cap
 check_axioms loss_cap_today
+check_axioms loss_cap_today_from_deployment
 
 end Hermetica

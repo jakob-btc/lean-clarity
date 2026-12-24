@@ -39,7 +39,8 @@ def value (s : State) : Timed → Option Value
   | .asset p => withoutSlippage (s.map accounts "assets" (assetKey p))
   | .external p => s.map accounts "externals" (assetKey p)
 
-/-- The change that is waiting, if any: from when it can be confirmed, and the new value. -/
+/-- The change that is waiting, if any: from when it can be confirmed, and the new value. A request to add an asset without its details, which
+can never be confirmed, counts as one to remove it. -/
 def pending (s : State) : Timed → Option (Nat × Option Value)
   | .owner => match s.var hq "next-owner" with
     | some (.tuple [(_, q), (_, .uint ts)]) => if s.var hq "owner" = some q then none else some (ts, some q)
@@ -126,11 +127,11 @@ theorem hq_request (d : Nat) (u v p : Principal) (r : Nat) (add : Bool) (s : Sta
 
 theorem hq_cancel (d : Nat) (u v p : Principal) (r : Nat) (s : State) (h : Typed s) :
     (callN hbtc (d + 4) false ⟨u, v, hq⟩ hq "cancel-update" [.buff [r], .principal p] s).Sat fun w t =>
-      (∃ b, w = .ok b ∧ True ∧ t.var = s.var ∧ t.time = s.time ∧ t.map = (s.setMap hq "update-requests" (roleKey r p) none).map) ∨
+      (∃ b, w = .ok b ∧ t.var = s.var ∧ t.time = s.time ∧ t.map = (s.setMap hq "update-requests" (roleKey r p) none).map) ∨
       ∃ e, w = .err e := by
   obtain ⟨o, h3⟩ := h.owner
   simp only [clar_find, roleKey] at *
-  clar_run [h3] <;> ends
+  clar_run [h3] <;> first | exact .inr ⟨_, rfl⟩ | exact .inl ⟨_, rfl, rfl, rfl, by first | rfl | same_map⟩
 
 theorem hq_confirm (d : Nat) (u v p : Principal) (r : Nat) (s : State) (h : Typed s) :
     (callN hbtc (d + 4) false ⟨u, v, hq⟩ hq "confirm-update" [.buff [r], .principal p] s).Sat fun w t =>
@@ -161,11 +162,11 @@ theorem request (d : Nat) (u w : Principal) (r : Nat) (add : Bool) (s : State) (
 
 theorem cancel (d : Nat) (u w : Principal) (r : Nat) (s : State) (h : Typed s) (a : Value) :
     (callN hbtc (d + 4) false ⟨u, w, accounts⟩ accounts "cancel-update" [.buff [r], a] s).Sat fun x t =>
-      (∃ b, x = .ok b ∧ True ∧ t.var = s.var ∧ t.time = s.time ∧
+      (∃ b, x = .ok b ∧ t.var = s.var ∧ t.time = s.time ∧
         t.map = (s.setMap accounts "update-requests" (.tuple [("address", a), ("type", .buff [r])]) none).map) ∨ ∃ e, x = .err e := by
   obtain ⟨o, h3⟩ := h.owner
   simp only [clar_find] at *
-  clar_run [h3] <;> ends
+  clar_run [h3] <;> first | exact .inr ⟨_, rfl⟩ | exact .inl ⟨_, rfl, rfl, rfl, by first | rfl | same_map⟩
 
 theorem confirm_number (d : Nat) (u w : Principal) (n : String) (r : Nat) (hr : (n, r) ∈ timedNumbers) (s : State) (h : Typed s) :
     (callN hbtc (d + 4) false ⟨u, w, accounts⟩ accounts "confirm-update" [.buff [r], .none] s).Sat fun x t =>
@@ -226,7 +227,7 @@ theorem confirm_external (d : Nat) (u w p : Principal) (s : State) (h : Typed s)
 
 /-! ## One call -/
 
-/-- The two fees for leaving are at most 2%, and so are those requested. -/
+/-- The two fees for leaving are at most 2%, and so are those requested. Property 17 needs this. The contract's own limits are 1% and 2%. -/
 def FeesCapped (s : State) : Prop := ∀ x ∈ [("exit-fee", 12), ("express-fee", 13)],
   (∀ v, s.var accounts x.1 = some (.uint v) → v ≤ 200) ∧
     ∀ c add ts v, s.map accounts "update-requests" (numberKey x.2) = some (entry c add ts (.some (.uint v))) → v ≤ 200
@@ -450,7 +451,7 @@ theorem role_request (r : Nat) (add : Bool) (hr : 1 ≤ r ∧ r ≤ 6) :
   (hq_request d u v p r add s h hr).imp fun _ _ => .imp_left fun ⟨b, e, ho, hv, ht, hm⟩ => ⟨b, e, step_role r p _ hv ht hm (.inr ⟨ho, _, rfl⟩)⟩
 theorem role_cancel (r : Nat) :
     (callN hbtc (d + 4) false ⟨u, v, hq⟩ hq "cancel-update" [.buff [r], .principal p] s).Sat (Ends s v) :=
-  (hq_cancel d u v p r s h).imp fun _ _ => .imp_left fun ⟨b, e, _, hv, ht, hm⟩ => ⟨b, e, step_role r p _ hv ht hm (.inl rfl)⟩
+  (hq_cancel d u v p r s h).imp fun _ _ => .imp_left fun ⟨b, e, hv, ht, hm⟩ => ⟨b, e, step_role r p _ hv ht hm (.inl rfl)⟩
 theorem role_confirm (r : Nat) :
     (callN hbtc (d + 4) false ⟨u, v, hq⟩ hq "confirm-update" [.buff [r], .principal p] s).Sat (Ends s v) :=
   (hq_confirm d u v p r s h).imp fun _ _ => .imp_left fun ⟨b, e, _, _, hr, hts, hv, ht, hm⟩ => ⟨b, e, step_role_confirm r p _ _ hr hts hv ht hm⟩
@@ -462,7 +463,7 @@ theorem setting_request (r : Nat) (add : Bool) (a x c : Value) (hf : r ∈ [12, 
     exact hf (k.2 ▸ hr) v e.2.2.2⟩
 theorem setting_cancel (r : Nat) (a : Value) :
     (callN hbtc (d + 4) false ⟨u, v, accounts⟩ accounts "cancel-update" [.buff [r], a] s).Sat (Ends s v) :=
-  (cancel d u v r s h a).imp fun _ _ => .imp_left fun ⟨b, e, _, hv, ht, hm⟩ => ⟨b, e, step_setting _ _ hv ht hm (.inl rfl) (by simp)⟩
+  (cancel d u v r s h a).imp fun _ _ => .imp_left fun ⟨b, e, hv, ht, hm⟩ => ⟨b, e, step_setting _ _ hv ht hm (.inl rfl) (by simp)⟩
 theorem number_confirm (r : Nat) (hr : r ∈ timedNumbers.map Prod.snd) :
     (callN hbtc (d + 4) false ⟨u, v, accounts⟩ accounts "confirm-update" [.buff [r], .none] s).Sat (Ends s v) := by
   obtain ⟨x, hx, rfl⟩ := List.mem_map.1 hr
