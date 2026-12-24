@@ -24,6 +24,8 @@ structure Run where
   /-- Everyone who takes part in the trace. -/
   people : List String := []
   sites : Array Site := #[]
+  /-- What the VM has said about each block. -/
+  blocks : Std.HashMap Nat (List (String × Value)) := {}
 
 def err {α} (s : String) : IO α := throw (IO.userError s)
 
@@ -125,34 +127,47 @@ def sameMoves (j : Json) (s : State) : IO Bool := do
     | _ => err "bad STX movement"
   return s.moved.reverse == ft && s.nftMoved.reverse == nft && s.stxMoved.reverse == stx
 
-/-- What the VM said about the block that a call asks about, and about contracts. The model takes these as given. -/
-def given (j : Json) : IO Chain := do
-  let some block := (j.getObjVal? "block").toOption | return {}
-  let known : List (String × Value) ← (← fields block).mapM fun (k, v) => do return (k, ← ofExcept (Parse.value (← ofExcept v.getStr?)))
-  let hashes : List (Principal × Value) ← (← fields (← ofExcept (j.getObjVal? "hashes"))).mapM fun (c, v) => do
-    return (← ofExcept (Parse.contractId c), ← ofExcept (Parse.value (← ofExcept v.getStr?)))
-  let num k := match known.lookup k with | some (.uint n) => n | _ => 0
-  let bytes k := match known.lookup k with | some (.buff b) => b | _ => []
-  return {
-    time := fun _ => num "time", headerHash := fun _ => bytes "headerHash", idHeaderHash := fun _ => bytes "idHeaderHash"
-    tenureTime := fun _ => num "tenureTime", vrfSeed := fun _ => bytes "vrfSeed", burnHash := fun _ => bytes "burnHash"
-    miner := fun _ => match known.lookup "miner" with | some (.principal p) => p | _ => .standard 0
-    spendTotal := fun _ => num "spendTotal"
-    reward := fun _ => match known.lookup "reward" with | some (.uint n) => some n | _ => none
-    burnHeader := fun _ => match known.lookup "burnHeader" with | some (.buff b) => some b | _ => none
-    pox := fun _ => match known.lookup "pox" with
+abbrev Block := List (String × Value)
+
+def valuesOf (j : Json) : IO Block := do
+  (← fields j).mapM fun (k, v) => do return (k, ← ofExcept (Parse.value (← ofExcept v.getStr?)))
+
+/-- What the VM said about blocks and contracts, which the model takes as given. A step has either `block`, about the one block that the call
+asks about, or `blocks`, about each that is new or has changed since the step before. -/
+def given (old : Std.HashMap Nat Block) (j : Json) : IO (Chain × Std.HashMap Nat Block) := do
+  let mut blocks := old
+  if let some new := (j.getObjVal? "blocks").toOption then
+    for (h, b) in ← fields new do
+      let some h := h.toNat? | err s!"bad height {h}"
+      blocks := blocks.insert h (← valuesOf b)
+  let one ← match (j.getObjVal? "block").toOption with | some b => some <$> valuesOf b | none => pure none
+  let some hashes := (j.getObjVal? "hashes").toOption | return ({}, blocks)
+  let hashes ← (← fields hashes).mapM fun (c, v) => do return (← ofExcept (Parse.contractId c), ← ofExcept (Parse.value (← ofExcept v.getStr?)))
+  let all := blocks
+  let about (k : String) (h : Nat) : Option Value := (one <|> all[h]?).bind (·.lookup k)
+  let num k h := match about k h with | some (.uint n) => n | _ => 0
+  let bytes k h := match about k h with | some (.buff b) => b | _ => []
+  return ({
+    time := num "time", headerHash := bytes "headerHash", idHeaderHash := bytes "idHeaderHash"
+    tenureTime := num "tenureTime", vrfSeed := bytes "vrfSeed", burnHash := bytes "burnHash"
+    miner := fun h => match about "miner" h with | some (.principal p) => p | _ => .standard 0
+    spendTotal := num "spendTotal"
+    reward := fun h => match about "reward" h with | some (.uint n) => some n | _ => none
+    burnHeader := fun h => match about "burnHeader" h with | some (.buff b) => some b | _ => none
+    pox := fun h => match about "pox" h with
       | some (.tuple [(_, .list as), (_, .uint a)]) => some (as.filterMap fun
         | .tuple [(_, .buff h), (_, .buff v)] => some (h, v)
         | _ => none, a)
       | _ => none
-    contractHash := fun p => match hashes.lookup p with | some (.buff b) => some b | _ => none }
+    contractHash := fun p => match hashes.lookup p with | some (.buff b) => some b | _ => none }, blocks)
 
 def runStep (r : Run) (j : Json) : IO Run := do
   let time ← nat j "time"
   let height ← nat j "height"
   let burnHeight ← nat j "burn"
   let tenureHeight ← nat j "tenure"
-  let s := { r.state with chain := ← given j, time, height, burnHeight, tenureHeight, events := [], moved := [], nftMoved := [], stxMoved := [] }
+  let (chain, blocks) ← given r.blocks j
+  let s := { r.state with chain, time, height, burnHeight, tenureHeight, events := [], moved := [], nftMoved := [], stxMoved := [] }
   let kind ← str j "kind"
   let mut world := r.world
   let mut noted := r.noted
@@ -161,7 +176,7 @@ def runStep (r : Run) (j : Json) : IO Run := do
   let mut next := s
   let mut what := kind
   match kind with
-  | "deploy" =>
+  | "deploy" | "present" =>
     let id ← str j "id"
     what := s!"deploy {id}"
     let src ← IO.FS.readFile (← str j "file")
@@ -172,8 +187,14 @@ def runStep (r : Run) (j : Json) : IO Run := do
     noted := noted ++ [c']
     sites := sites'
     match deploy world depth c s with
-    | .ok _ s' => next := s'
-    | _ => bad := "deployment failed" :: bad
+    | .ok _ s' =>
+      next := s'
+      -- the network set this one up before the trace started
+      if kind == "present" then for (n, v) in ← fields (← ofExcept ((← ofExcept (j.getObjVal? "observe")).getObjVal? "vars" >>= (·.getObjVal? id))) do
+        next := next.setVar c.id n (← ofExcept (Parse.value (← ofExcept v.getStr?)))
+    | .abort e _ => bad := s!"deployment aborts ({reprStr e})" :: bad
+    | .ret v _ => bad := s!"deployment returns early ({short (reprStr v)})" :: bad
+    | .stuck w => bad := s!"deployment is stuck: {reprStr w}" :: bad
   | "mint" =>
     let (p, t) ← assetId (← str j "token")
     let who ← ofExcept (Parse.contractId (← str j "to"))
@@ -187,7 +208,10 @@ def runStep (r : Run) (j : Json) : IO Run := do
     what := s!"{fn} {shown}"
     let sender ← ofExcept (Parse.contractId (← str j "sender"))
     let contract ← ofExcept (Parse.contractId (← str j "contract"))
-    let out := transact world depth sender contract fn args s
+    -- a read-only function can be asked from outside a transaction
+    let out := match world.find contract fn with
+      | some ⟨.readOnly, _, _, _⟩ => callN world depth true ⟨sender, sender, sender⟩ contract fn args s
+      | _ => transact world depth sender contract fn args s
     -- a noted run needs more depth, since each note is a call
     let again := callNoted noted sites (8 * depth) true ⟨sender, sender, sender⟩ contract fn args s
     match out with
@@ -205,7 +229,7 @@ def runStep (r : Run) (j : Json) : IO Run := do
     if (Out.result s again).1 != (Out.result s out).1 then bad := "the noted run differs" :: bad
   bad := bad ++ (← compareState r.people (← ofExcept (j.getObjVal? "observe")) next)
   let named := bad.map fun m => s!"step {r.steps} ({short what}): {m}"
-  return { world, state := next, steps := r.steps + 1, mismatches := r.mismatches ++ named, noted, sites, people := r.people }
+  return { world, state := next, steps := r.steps + 1, mismatches := r.mismatches ++ named, noted, sites, people := r.people, blocks }
 
 /-! ## The official parser -/
 
@@ -318,7 +342,7 @@ def startRun (j : Json) : IO Run := do
   let stxSupply := (← ofExcept (j.getObjValAs? (Option String) "stxSupply")).bind (·.toNat?) |>.getD 0
   return { state := { Parse.emptyState with stxSupply, stx := fun p => (start.lookup p).getD 0 }, people }
 
-/-! ## Random programs -/
+/-! ## Random programs, and random calls to real contracts -/
 
 /-- An error without the names and numbers of one contract. -/
 def reason (e : String) : String :=
@@ -326,8 +350,8 @@ def reason (e : String) : String :=
   short (" ".intercalate ((e.splitOn " ").map word))
 
 /-- Replays programs that have nothing to do with each other. One that the loader refuses is counted by reason; any other
-difference is a failure. -/
-def replayFuzz (f : String) (j : Json) (reached : IO.Ref Reached) : IO Bool := do
+difference is a failure. For generated ones (`fuzz`) so is refusing many, since then they test little. -/
+def replayFuzz (f : String) (fuzz : Bool) (j : Json) (reached : IO.Ref Reached) : IO Bool := do
   let mut refused : List (String × String × Nat) := []
   let mut bad := 0
   let mut calls := 0
@@ -339,7 +363,7 @@ def replayFuzz (f : String) (j : Json) (reached : IO.Ref Reached) : IO Bool := d
     let mut load := none
     for step in ← ofExcept (p.getObjValAs? (List Json) "steps") do
       if load.isSome || !r.mismatches.isEmpty then break  -- after the first difference the states differ too
-      let deploys := (← str step "kind") == "deploy"
+      let deploys := (← str step "kind") != "call"
       if deploys then
         let c := Parse.contract (← ofExcept (Parse.contractId (← str step "id"))) (← ofExcept (step.getObjValAs? Nat "version")) (← IO.FS.readFile (← str step "file"))
         if let .error e := c.bind fun c => c.check (r.world ++ [c]) then load := some e
@@ -358,8 +382,7 @@ def replayFuzz (f : String) (j : Json) (reached : IO.Ref Reached) : IO Bool := d
   let lost := (refused.map (·.2.2)).sum
   IO.println s!"{f}: {programs.length} programs, {calls} calls, {bad} programs with a mismatch, {lost} refused by the loader"
   for (why, first, n) in refused.mergeSort (fun a b => a.2.2 ≥ b.2.2) do IO.println s!"  refused {n}, such as {first}: {why}"
-  -- if the loader refuses many of them, they test little
-  return bad == 0 && calls > 0 && 2 * lost < programs.length
+  return bad == 0 && (!fuzz || calls > 0 && 2 * lost < programs.length)
 
 /-! ## Real contracts -/
 
@@ -393,7 +416,7 @@ def replayFile (f : String) (reached : IO.Ref Reached) : IO Bool := do
   let mode ← str j "mode"
   if mode == "ast" then return ← compareAst f j
   if mode == "refused" then return ← compareRefused f j
-  if mode == "fuzz" then return ← replayFuzz f j reached
+  if mode == "fuzz" || mode == "real" then return ← replayFuzz f (mode == "fuzz") j reached
   if mode == "corpus" then readCorpus j; return true
   let mut r ← startRun j
   let targets ← (← fields (← ofExcept (j.getObjVal? "targets"))).mapM fun (c, fs) =>

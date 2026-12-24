@@ -48,12 +48,30 @@ limit decides only whether there is an answer: one found at some depth is the an
   recorded on the official VM and replayed in Lean. The result, the kind of abort, print events, transfers and burns, data
   variables, STX, token balances and supplies (as the sum of balances) must match after every step, and so must the map entries
   and NFT owners that a recording script lists. The calls go to contracts written to reach every outcome of every built-in, and to
-  contracts generated at random.
+  contracts generated at random. They also go to [real contracts](#real-contracts).
 - **The parser** in [`Clarity/Parse.lean`](../Clarity/Parse.lean). How it reads each contract is compared with the official
   parser's syntax tree. How that becomes the model's own language is tested only by the calls above.
 - **Hashes and signatures** are computed as the VM does, and tested. Nothing is proved about how hard they are to forge: a theorem that
   needs that has to assume it.
 - **Your statements.** A proof shows that a contract meets its statement, not that the statement is what you meant.
+
+## Real contracts
+
+`harness/corpus.json` lists 1,044 contracts from mainnet: some chosen at random, and what those use. The loader accepts 1,036 of them.
+
+872 have functions that can be called. `scripts/corpus.sh` made 31,625 random calls to 729 of these, with everything they use deployed as
+well. The model gave the VM's result, events, transfers, variables and balances each time. Two more runs with other calls had no
+difference either. The other 143 were left out:
+
+| Contracts | Why |
+| --- | --- |
+| 89 | They use a contract that isn't on the list |
+| 38 | The loader refuses them, or something they use. [See below](#known-differences-from-the-vm) for what it doesn't support |
+| 16 | Their deployment fails on the simulator |
+
+About a third of the calls to public functions succeed. Most others end in an error of the contract's own, so this says less about code
+that is hard to reach. Map entries are compared only through what functions return. The contracts run at testnet addresses, since the
+simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
 
 ## Known differences from the VM
 
