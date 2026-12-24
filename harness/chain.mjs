@@ -2,19 +2,14 @@
 // usage: node harness/chain.mjs <seed> <steps> <out.json>
 import { Cl, serializeCVBytes } from "@stacks/transactions";
 import crypto from "crypto";
-import { record, SBTC, MAX, u, p, B } from "./vm.mjs";
+import { ORACLE, record, SBTC, MAX, u, p, B } from "./vm.mjs";
 
 const [seed, steps, out] = process.argv.slice(2);
 const { sim, id, dep, users, trace, rand, pick, upTo, observeChain, deploy, call, enterEpoch, save } = await record("chain", seed);
 deploy("chain", "harness/chain.clar");
 deploy("chain-v2", "harness/chain-v2.clar", 2);
 // What the model takes as given: every property of the block that is asked about, and every contract's hash.
-sim.deployContract("oracle", `(define-read-only (ask (h uint)) {
-  time: (get-stacks-block-info? time h), headerHash: (get-stacks-block-info? header-hash h), idHeaderHash: (get-stacks-block-info? id-header-hash h),
-  tenureTime: (get-tenure-info? time h), vrfSeed: (get-tenure-info? vrf-seed h), burnHash: (get-tenure-info? burnchain-header-hash h),
-  miner: (get-tenure-info? miner-address h), spendTotal: (get-tenure-info? miner-spend-total h), reward: (get-tenure-info? block-reward h),
-  burnHeader: (get-burn-block-info? header-hash h), pox: (get-burn-block-info? pox-addrs h) })
-  (define-read-only (supply) stx-liquid-supply)`, { clarityVersion: 4 }, dep);
+sim.deployContract("oracle", ORACLE, { clarityVersion: 4 }, dep);
 enterEpoch();
 trace.stxSupply = String(sim.callReadOnlyFn("oracle", "supply", [], dep).result.value);
 const hashes = Object.fromEntries(["chain", "chain-v2", "SP000000000000000000002Q6VF78.pox-4"].map((c) => [id(c), "0x" + crypto.createHash("sha512-256").update(sim.getContractSource(id(c))).digest("hex")]));

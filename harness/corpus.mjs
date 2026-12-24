@@ -2,16 +2,17 @@
 // usage, on the host, since these need the network: node harness/corpus.mjs sample <seed>   chooses contracts, and writes the list
 //                                                    node harness/corpus.mjs fetch           downloads those on the list
 //                                                    node harness/corpus.mjs more <trees>    adds what those need and the list lacks
-// scripts/corpus.sh does the rest, offline.
+// scripts/corpus.sh does the rest, offline, and harness/real.mjs the calls.
 import crypto from "crypto";
 import fs from "fs";
 
-const LIST = "harness/corpus.json", DIR = "harness/corpus";
+export const LIST = "harness/corpus.json";
+const DIR = "harness/corpus";
 const [command, arg] = process.argv.slice(2);
 const API = "https://api.hiro.so";
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const hash = (src) => crypto.createHash("sha256").update(src).digest("hex");
-const file = (id) => `${DIR}/${id}.clar`;
+export const file = (id) => `${DIR}/${id}.clar`;
 
 async function get(path) {
   for (let i = 0; ; i++) {
@@ -22,9 +23,11 @@ async function get(path) {
   }
 }
 
-const bare = (src) => src.replace(/;;.*/g, "");
+export const bare = (src) => src.replace(/;;.*/g, "");
+/** The first epoch of each Clarity version. */
+export const FIRST = { 2: "2.1", 3: "3.0", 4: "3.3", 5: "3.4", 6: "4.0", 7: "4.1" };
 /** The contracts that a source names, other than those the network came with. */
-function named(id, src) {
+export function named(id, src) {
   const [deployer] = id.split("."), found = new Set();
   for (const m of bare(src).matchAll(/'(S[0-9A-Z]{28,41}\.[a-zA-Z][\w-]*)|(?<![\w'")])\.([a-zA-Z][\w-]*)/g)) found.add(m[1] ?? `${deployer}.${m[2]}`);
   return [...found].filter((x) => x !== id && !/^S[PT]0{10}/.test(x));
@@ -144,7 +147,6 @@ async function more(trace) {
 async function trees(out) {
   const { start } = await import("./sim.mjs"), { tree } = await import("./tree.mjs");
   const { sim, log } = await start();
-  const FIRST = { 2: "2.1", 3: "3.0", 4: "3.3", 5: "3.4", 6: "4.0", 7: "4.1" };
   // the simulator puts the network's own contracts at their testnet address, whatever the source says
   const TEST = String(26n << 160n), MAIN = String(22n << 160n), real = (form) => form.replaceAll(`'${TEST}`, `'${MAIN}`);
   const contracts = [];
@@ -175,6 +177,31 @@ async function trees(out) {
   log(`${contracts.length} contracts, ${deployed} deployed on the simulator`);
 }
 
+/** Adds up what `real.mjs` and `replay` said about the calls, and fails if any result differed. */
+function calls(dir) {
+  const read = (end) => fs.readdirSync(dir).filter((f) => f.endsWith(end)).map((f) => fs.readFileSync(`${dir}/${f}`, "utf8"));
+  const total = { targets: 0, programs: 0, calls: 0, bad: 0, refused: 0 }, ends = {}, why = {};
+  const add = (reason, n, first) => { const w = (why[reason] ??= { n: 0, first }); w.n += n; };
+  for (const log of read(".log")) {
+    const said = JSON.parse(log.trim().split("\n").at(-1));
+    total.targets += said.targets;
+    for (const [end, n] of Object.entries(said.ends)) ends[end] = (ends[end] ?? 0) + n;
+    for (const [reason, ids] of Object.entries(said.skipped)) add(reason.replace(/, such as .*/, ""), ids.length, ids[0]);
+  }
+  const replays = read(".txt");
+  for (const text of replays) {
+    const m = text.match(/: (\d+) programs, (\d+) calls, (\d+) programs with a mismatch, (\d+) refused/);
+    if (!m) throw new Error(`no result: ${text.slice(0, 300)}`);
+    ["programs", "calls", "bad", "refused"].forEach((k, i) => { total[k] += Number(m[i + 1]); });
+    for (const [, n, first, reason] of text.matchAll(/^  refused (\d+), such as ([^:]+): (?:line _ \S+ )?(.*)$/gm)) add(`the loader: ${reason.replace(/, \{.*?\} and nothing;/, ";")}`, Number(n), first);
+    if (Number(m[3])) console.log(text);
+  }
+  console.log(`\ncalls: ${total.targets} contracts have functions; ${total.programs - total.refused} were called, ${total.calls} times, and ${total.bad} of them differed`);
+  console.log(Object.entries(ends).sort(([, a], [, b]) => b - a).map(([k, n]) => `  ${k} ${n}`).join("\n") + "\nleft out:");
+  for (const [reason, { n, first }] of Object.entries(why).sort(([, a], [, b]) => b.n - a.n)) console.log(`${String(n).padStart(5)}  ${reason}   e.g. ${first}`);
+  if (total.bad || !total.calls || replays.length !== read(".log").length) process.exit(1);
+}
+
 /** Counts what `replay` printed for the trees. */
 function report(printed) {
   const list = new Map(JSON.parse(fs.readFileSync(LIST, "utf8")).map((c) => [c.id, c]));
@@ -191,9 +218,12 @@ function report(printed) {
   table("loader", (r) => [plain(r.load)]);
 }
 
+if (process.argv[1].endsWith("corpus.mjs")) {
 if (command === "sample") await sample(arg);
 else if (command === "fetch") await fetchAll();
 else if (command === "more") await more(arg);
 else if (command === "trees") await trees(arg);
 else if (command === "report") report(arg);
-else throw new Error("usage: corpus.mjs sample <seed> | fetch | more <trees> | trees <out> | report <printed by replay>");
+else if (command === "calls") calls(arg);
+else throw new Error("usage: corpus.mjs sample <seed> | fetch | more <trees> | trees <out> | report <printed by replay> | calls <folder>");
+}

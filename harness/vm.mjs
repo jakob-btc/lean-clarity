@@ -9,6 +9,14 @@ export const SBTC = "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4";
 export const MAX = 2n ** 128n - 1n;
 export const u = Cl.uint, p = Cl.principal, B = Cl.bool;
 
+/** A contract that says what is known of a block. */
+export const ORACLE = `(define-read-only (ask (h uint)) {
+  time: (get-stacks-block-info? time h), headerHash: (get-stacks-block-info? header-hash h), idHeaderHash: (get-stacks-block-info? id-header-hash h),
+  tenureTime: (get-tenure-info? time h), vrfSeed: (get-tenure-info? vrf-seed h), burnHash: (get-tenure-info? burnchain-header-hash h),
+  miner: (get-tenure-info? miner-address h), spendTotal: (get-tenure-info? miner-spend-total h), reward: (get-tenure-info? block-reward h),
+  burnHeader: (get-burn-block-info? header-hash h), pox: (get-burn-block-info? pox-addrs h) })
+  (define-read-only (supply) stx-liquid-supply)`;
+
 /** Start a recording. `mode` names it, and `targets` lists, by contract, the functions whose every branch must be reached. */
 export async function record(mode, seed, targets = {}) {
   let state = (Number(seed) * 2654435761 + 12345) >>> 0; // mulberry32
@@ -59,6 +67,7 @@ export async function record(mode, seed, targets = {}) {
       throw e;
     }
   }
+  const unclear = new Set(); // tokens of several contracts that simnet shows as one
   function observe() {
     const vars = {};
     for (const c of watched) {
@@ -68,11 +77,13 @@ export async function record(mode, seed, targets = {}) {
     }
     const ft = {};
     for (const [asset, m] of sim.getAssetsMap()) {
-      // simnet abbreviates both the deployer's and sBTC's address
-      const full = asset.startsWith(".sbtc-token.") ? SBTC + asset : asset.startsWith(".") ? dep + asset : asset;
-      const [address, name, token] = full.split(".");
-      if (!watched.includes(`${address}.${name}`)) continue;
-      if (interfaceOf(`${address}.${name}`).non_fungible_tokens.some((t) => t.name === token)) continue;
+      // simnet leaves out the address: its own sBTC, and any contract of that name, are `.sbtc-token`
+      const [at, name, token] = asset.split("."), those = at ? [`${at}.${name}`] : watched.filter((c) => c.endsWith(`.${name}`));
+      if (!at && name === "sbtc-token" && !those.includes(`${SBTC}.${name}`)) those.push(`${SBTC}.${name}`);
+      if (those.length > 1) { unclear.add(asset); continue; }
+      const [c] = those, full = `${c}.${token}`;
+      if (!watched.includes(c)) continue;
+      if (interfaceOf(c).non_fungible_tokens.some((t) => t.name === token)) continue;
       ft[full] = Object.fromEntries([...m].map(([k, v]) => [k, String(v)]));
     }
     const maps = keys().map(([c, m, k]) => [c, m, show(k), entry(c, m, k)]);
@@ -93,19 +104,20 @@ export async function record(mode, seed, targets = {}) {
     if (!found) throw new Error(`unexpected failure: ${text}`);
     return `abort: ${found[1]}`;
   }
-  function deploy(name, file, version = 4, sender = dep, watch = true) {
+  /** `brief` leaves the look at storage and tokens to the next step, which is much faster with many contracts. */
+  function deploy(name, file, version = 4, sender = dep, watch = true, brief = false) {
     const src = fs.readFileSync(file, "utf8");
     // simnet ships with some contracts of its own; use them only if they are the recorded source
     const present = sim.getContractSource(`${sender}.${name}`);
     known = undefined;
     if (present === undefined) sim.deployContract(name, src, { clarityVersion: version }, sender);
     else if (present.trimEnd() !== src.trimEnd()) throw new Error(`${name}: simnet source differs from the recorded source`);
-    if (watch) { watched.push(`${sender}.${name}`); trace.steps.push({ kind: "deploy", id: `${sender}.${name}`, file, version, sender, ...clock(), observe: observe() }); }
+    if (watch) { watched.push(`${sender}.${name}`); trace.steps.push({ kind: "deploy", id: `${sender}.${name}`, file, version, sender, ...clock(), observe: brief ? { vars: {}, ft: {}, stx: stxBalances(), nfts: [], maps: [] } : observe() }); }
   }
-  function call(c, fn, args, sender = dep) {
+  function call(c, fn, args, sender = dep, readOnly = false) {
     let result, events = [], moved = [], nftMoved = [], stxMoved = [];
     try {
-      const r = sim.callPublicFn(id(c), fn, args, sender);
+      const r = readOnly ? sim.callReadOnlyFn(id(c), fn, args, sender) : sim.callPublicFn(id(c), fn, args, sender);
       result = show(r.result);
       events = r.events.filter((e) => e.event === "print_event").map((e) => show(e.data.value));
       // transfers and burns, in order; the model keeps the same list for allowances
@@ -125,5 +137,5 @@ export async function record(mode, seed, targets = {}) {
     for (const c of calls) { const k = `${c.fn} ${c.result.startsWith("abort") ? "abort" : c.result.startsWith("(ok") ? "ok" : c.result.replace(/^\(err (.*)\)$/s, "err $1")}`; tally[k] = (tally[k] ?? 0) + 1; }
     log("SUMMARY " + JSON.stringify({ mode, seed, calls: calls.length, tally }));
   }
-  return { sim, dep, users, id, show, trace, rand, pick, upTo, clock, observe, observeMaps, observeTokens, observeChain, deploy, call, enterEpoch, save };
+  return { unclear, sim, dep, users, id, show, trace, rand, pick, upTo, clock, observe, observeMaps, observeTokens, observeChain, deploy, call, enterEpoch, save };
 }
