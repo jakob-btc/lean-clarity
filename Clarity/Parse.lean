@@ -533,7 +533,7 @@ end
 def natives (g : Env) (xs : List Sx) : M (List (String × FnDef)) :=
   (xs.flatMap (passed g.fns)).eraseDups.mapM fun (f, n) => do
     let ps := nativeParams n
-    return (nativeName f n, ⟨.priv, ps, ← form { g with locals := ps } f (ps.map .atom)⟩)
+    return (nativeName f n, ⟨.priv, ps, [], ← form { g with locals := ps } f (ps.map .atom)⟩)
 
 /-! ## Contracts -/
 
@@ -706,8 +706,7 @@ def topLevel (g : Env) (c : Contract) : List Sx → M Contract
       let (g', ps) ← (params g ps).mapError (s!"{n}: " ++ ·)
       let b ← (body g' es).mapError (s!"{n}: " ++ ·)
       topLevel g { c with
-        fns := c.fns ++ [(n, ⟨kind, ps.map (·.1), b⟩)]
-        decls := { c.decls with params := c.decls.params ++ [(n, ps.map (·.2))] } } xs
+        fns := c.fns ++ [(n, ⟨kind, ps.map (·.1), ps.map (·.2), b⟩)] } xs
     | _, _ =>
       match k, rest with
       | "define-fungible-token", [.atom _] | "define-fungible-token", [.atom _, _] => topLevel g c xs

@@ -309,10 +309,8 @@ partial def call (c : Contract) (f : String) (args : List Ty) : M Ty := do
     let t ← (if fd.kind == .priv then Ty.join else Ty.merge) t (← get).returns
     modify ({ · with returns := outer.returns, at_ := outer.at_ })
     return t
-  match c.decls.params.lookup f with
-  | none => look args
-  | some ts => do
-    let ts := ts.map Shape.ty
+  if fd.types.length != fd.params.length then look args else do
+    let ts := fd.types.map Shape.ty
     discard ((ts.zip args).mapM fun (t, a) => do Ty.merge t a)
     if let some t := (← get).fns.lookup (c.id, f) then return t
     if (← get).busy.contains (c.id, f) then
@@ -364,7 +362,7 @@ def Contract.found (w : World) (c : Contract) : Except String Check.Found := do
   let go : Check.M Unit := do
     for (f, fd) in c.fns do
       let named (e : String) := s!"{f}: {e}"
-      if (c.decls.params.lookup f).isSome then discard (fun s => (Check.call w c f (fd.params.map fun _ => .never) s).mapError named)
+      if fd.types.length == fd.params.length then discard (fun s => (Check.call w c f (fd.params.map fun _ => .never) s).mapError named)
     for (n, e) in c.init do
       Check.onDeploy w c e
       let t ← Check.expr w c [] e

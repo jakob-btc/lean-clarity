@@ -209,7 +209,9 @@ theorem callN_step {q : Principal → Op → Bool} {P : State → Prop} (hP : Ke
     · trivial
     · split
       · trivial
-      · exact closeCall_keeps (eval_keeps hP hh _ _ _ s (hq _ hf) hs) hs
+      · split
+        · exact closeCall_keeps (eval_keeps hP hh _ _ _ s (hq _ hf) hs) hs
+        · exact hs
 
 /-- Whatever a call does in a world whose built-ins `q` accepts, `P` still holds after it, however it ends. Like every call that a
 contract makes, one that isn't a `contract-call?` has to stay in the contract. -/

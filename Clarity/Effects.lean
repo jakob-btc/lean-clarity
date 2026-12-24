@@ -647,6 +647,8 @@ theorem callN_leaves {w : World} {l : Limits} {R : State → State → Prop} (hR
       · split
         · trivial
         · rename_i env henv
+          split
+          case isFalse => exact hR.refl
           have hb := hf fd hfd (bindParams_length henv)
           cases n with
           | zero => exact absurd hb Bool.false_ne_true

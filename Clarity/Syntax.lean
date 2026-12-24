@@ -208,6 +208,8 @@ deriving Repr, DecidableEq, Inhabited, Lean.ToExpr
 structure FnDef where
   kind : FnKind
   params : List String
+  /-- The declared types of the parameters. A built-in given to `map`, `fold` or `filter` has none. -/
+  types : List Shape
   body : Expr
 deriving Repr, Inhabited, Lean.ToExpr
 
@@ -232,8 +234,6 @@ deriving Repr, Inhabited, BEq, Lean.ToExpr
 
 /-- What a contract declares about types. -/
 structure Decls where
-  /-- The parameters of each function. -/
-  params : List (String × List Shape) := []
   vars : List (String × Shape) := []
   /-- Key and value. -/
   maps : List (String × Shape × Shape) := []
@@ -251,8 +251,7 @@ structure Contract where
   /-- What deployment evaluates, in the VM's order: a data variable's initial value, with its name, or an
   expression at the top level, without one. -/
   init : List (Option String × Expr)
-  /-- Of these, a run depends on the types of functions and on traits, for a call through a trait, and a deployment on the types
-  of data variables. -/
+  /-- Of these, a run depends on the traits, for a call through one, and a deployment on the types of data variables. -/
   decls : Decls := {}
 deriving Repr, Inhabited
 
@@ -335,9 +334,7 @@ def World.fit (w : World) (t : TraitId) (p : Principal) (f : String) : Fit :=
       match (lookup d.decls.traits t.2).bind (lookup · f), lookup c.fns f with
       | some (asked, result), some fd =>
         if fd.kind = .priv then .differs else
-        match lookup c.decls.params f with
-        | some params => if Shape.takesAll params asked = true then .fits result else .differs
-        | none => .unknown
+        if Shape.takesAll fd.types asked = true then .fits result else .differs
       | _, _ => .differs
 
 end Clarity

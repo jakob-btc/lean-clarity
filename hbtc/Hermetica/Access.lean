@@ -88,7 +88,7 @@ theorem protocol_two_refuses {s : State} (h : RolesOk s) (p : Principal) (hr : �
   clear hm hi ht h
   rcases rest with _ | ⟨q, _ | ⟨_, _⟩⟩
   rotate_left
-  · rcases d with _ | _ | _ | _ | d <;> clar_step [hs, get_role, h1, hr] <;> first | trivial | exact .inr ⟨_, rfl⟩
+  · cases q <;> rcases d with _ | _ | _ | _ | d <;> clar_step [hs, get_role, h1, hr] <;> first | trivial | exact .inr ⟨_, rfl⟩
   all_goals rcases d with _ | d <;> clar_step [hs] <;> trivial
 
 /-- The source of `f` checks that its caller has role `r`, before it does anything but read. -/

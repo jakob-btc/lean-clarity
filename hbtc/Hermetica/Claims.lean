@@ -271,9 +271,9 @@ theorem fund_err (d : Nat) (u v : Principal) (e : Value) (ids : List Nat) : ∀ 
   | nil => exact fun t => ⟨e, rfl⟩
   | cons id ids ih =>
     intro t
-    have : callN hbtc (d + 4) false ⟨u, v, vault⟩ vault "fund-claim-iter" [.uint id, .err e] t = .ok (.err e) t := by
-      simp only [clar_find]; clar_run
-    simp only [List.map_cons, foldVals, this]
+    simp only [List.map_cons, foldVals, clar_find]
+    clar_step
+    clar_args he
     exact ih t
 
 theorem fund_iters (d : Nat) (u v : Principal) (s : State) (p : Nat) (ids : List Nat) :
@@ -314,6 +314,7 @@ theorem fund_claim_many (d : Nat) (ctx : Ctx) (s : State) (h : Typed s) (ids : L
         ∀ i, i ∈ l.map Prod.fst ↔ i ∈ ids ∧ s.map vault "claims" (claimKey i) ≠ none) ∨ (∃ e, v = .err e) ∧ s' = s := by
   simp only [clar_find]
   clar_step [h, checked]
+  clar_args hi
   generalize hx : callN hbtc _ _ _ _ "get-share-price" _ _ = x
   rcases Out.Sat.use hx (share_price_ext _ _ _ h) with ⟨v, s1, rfl, rfl, hs, -⟩ | ⟨e, s1, rfl⟩ <;> clear hx
   rotate_left

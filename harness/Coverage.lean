@@ -220,7 +220,9 @@ def callNoted (w : World) (sites : Array Site) : Nat → Caller
       if inter = true ∧ fd.kind = .priv then .stuck (.illTyped "private function") else
       match bindParams fd.params args with
       | none => .stuck (.illTyped "argument count")
-      | some env => closeCall fd.kind s (eval ⟨callNoted w sites d, w.fit⟩ (callee inter ctx p) env fd.body s)
+      | some env =>
+        if takes fd.types args = true then closeCall fd.kind s (eval ⟨callNoted w sites d, w.fit⟩ (callee inter ctx p) env fd.body s)
+        else .abort .check s
 
 /-- Functions that a list of functions can reach through calls to named contracts. -/
 partial def reach (w : World) (todo : List (Principal × String)) (done : List (Principal × String)) :

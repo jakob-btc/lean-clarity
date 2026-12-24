@@ -17,9 +17,9 @@ inductive VaultCall : String → List Value → Prop
   | cancel (id : Nat) : VaultCall "cancel-redeem" [.uint id]
   | redeem (id : Nat) : VaultCall "redeem" [.uint id]
   | redeemMany (ids : List Nat) : VaultCall "redeem-many" [.list (ids.map .uint)]
-  | pegOut (id fee : Nat) (hash version : List Nat) (h : version.length ≤ 1) :
+  | pegOut (id fee : Nat) (hash version : List Nat) :
       VaultCall "redeem-peg-out" [.uint id, .tuple [("hashbytes", .buff hash), ("version", .buff version)], .uint fee]
-  | pegOutMany (ids : List Nat) (fee : Nat) (hash version : List Nat) (h : version.length ≤ 1) :
+  | pegOutMany (ids : List Nat) (fee : Nat) (hash version : List Nat) :
       VaultCall "redeem-peg-out-many" [.list (ids.map .uint), .tuple [("hashbytes", .buff hash), ("version", .buff version)], .uint fee]
   | fund (id : Nat) : VaultCall "fund-claim" [.uint id]
   | fundMany (ids : List Nat) : VaultCall "fund-claim-many" [.list (ids.map .uint)]
@@ -32,7 +32,7 @@ inductive Call (s : State) (caller : Principal) : Principal → String → List 
   | other {r f args} : r ∈ table → r.contract ≠ vault → f ∈ r.fns → ((r.contract, f) ∈ gated → ¬ Role.protocol.holds s caller) →
       Call s caller r.contract f args
   /-- Sending one's own sBTC to Bitcoin. -/
-  | withdraw (a fee : Nat) (hash version : List Nat) (h : version.length ≤ 1) : Call s caller SbtcWithdrawal.contract.id
+  | withdraw (a fee : Nat) (hash version : List Nat) : Call s caller SbtcWithdrawal.contract.id
       "initiate-withdrawal-request" [.uint a, .tuple [("hashbytes", .buff hash), ("version", .buff version)], .uint fee]
   | sbtc {f args} : f ∈ ["transfer", "transfer-many"] → Call s caller sbtc f args
 
@@ -56,8 +56,8 @@ theorem covered_call (d : Nat) (sender caller : Principal) (hs : sender ≠ vaul
     (contractCall hbtc (d + 12) sender caller p f args s).Leaves (Carries s) := by
   have same : Carries s s := ⟨hc, fun _ => id⟩
   cases call with
-  | withdraw a fee b w hw =>
-    refine Out.Sat.leaves (withdraw (d + 6) ⟨sender, caller, caller⟩ a fee b w hw s h.sbtc) (by decide +kernel) ?_ same
+  | withdraw a fee b w =>
+    refine Out.Sat.leaves (withdraw (d + 6) ⟨sender, caller, caller⟩ a fee b w s h.sbtc) (by decide +kernel) ?_ same
     rintro v s' (⟨n, -, q⟩ | ⟨-, rfl⟩)
     · exact .outside hc (q.kept hs)
     · exact same
@@ -99,13 +99,13 @@ theorem covered_call (d : Nat) (sender caller : Principal) (hs : sender ≠ vaul
       rintro v s' (⟨rs, -, run, -, r⟩ | ⟨-, rfl⟩)
       · exact ⟨r, fun _ => run.gone⟩
       · exact same
-    | pegOut id m b w hw =>
-      refine Out.Sat.leaves (redeem_peg_out (d + 3) ⟨sender, caller, caller⟩ id m b w hw s h hc hn) (by decide +kernel) ?_ same
+    | pegOut id m b w =>
+      refine Out.Sat.leaves (redeem_peg_out (d + 3) ⟨sender, caller, caller⟩ id m b w s h hc hn) (by decide +kernel) ?_ same
       rintro v s' (⟨c, a, f, n, t, -, -, -, r, q⟩ | ⟨-, rfl⟩)
       · exact ⟨(hc.paidOut r).outside (q.kept hs), fun _ g => (g.dropped r.var r.map).outside (q.kept hs)⟩
       · exact same
-    | pegOutMany ids m b w hw =>
-      refine Out.Sat.leaves (redeem_peg_out_many (d + 3) ⟨sender, caller, caller⟩ ids m b w hw s h hc hn) (by decide +kernel) ?_ same
+    | pegOutMany ids m b w =>
+      refine Out.Sat.leaves (redeem_peg_out_many (d + 3) ⟨sender, caller, caller⟩ ids m b w s h hc hn) (by decide +kernel) ?_ same
       rintro v s' (⟨a, n, t, -, -, -, run, -, r, q⟩ | ⟨-, rfl⟩)
       · exact ⟨r.outside (q.kept hs), fun _ g => (run.gone g).outside (q.kept hs)⟩
       · exact same

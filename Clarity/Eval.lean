@@ -693,6 +693,11 @@ def bindParams : List String → List Value → Option (List (String × Value))
   | n :: ns, v :: vs => (bindParams ns vs).map ((n, v) :: ·)
   | _, _ => none
 
+/-- Do the arguments have the declared types? -/
+def takes : List Shape → List Value → Bool
+  | t :: ts, v :: vs => t.holds v && takes ts vs
+  | _, _ => true
+
 def callee (inter : Bool) (ctx : Ctx) (p : Principal) : Ctx :=
   if inter = true then { sender := ctx.sender, caller := ctx.self, self := p } else ctx
 
@@ -705,15 +710,17 @@ def callN (w : World) : Nat → Caller
       if inter = true ∧ fd.kind = .priv then .stuck (.illTyped "private function") else
       match bindParams fd.params args with
       | none => .stuck (.illTyped "argument count")
-      | some env => closeCall fd.kind s (eval ⟨callN w d, w.fit⟩ (callee inter ctx p) env fd.body s)
+      | some env =>
+        if takes fd.types args = true then closeCall fd.kind s (eval ⟨callN w d, w.fit⟩ (callee inter ctx p) env fd.body s)
+        else .abort .check s
 
-/-- A transaction: `sender` calls a public function directly. The VM first checks the types of the
-arguments. The model doesn't, so a theorem that such a call succeeds has to assume them. Both check whether a contract given as a trait
-fits it only when it is called. -/
+/-- A transaction: `sender` calls a public function directly. It aborts if an argument doesn't have
+its declared type, as every call does, so a theorem that one succeeds has to say what its arguments are. Whether a contract given as a
+trait fits it is checked only when it is called. -/
 def transact (w : World) (depth : Nat) (sender p : Principal) (f : String) (args : List Value)
     (s : State) : Out Value :=
   match w.find p f with
-  | some ⟨.pub, _, _⟩ => callN w depth true ⟨sender, sender, sender⟩ p f args s
+  | some ⟨.pub, _, _, _⟩ => callN w depth true ⟨sender, sender, sender⟩ p f args s
   | _ => .stuck (.illTyped "not a public function")
 
 /-- A call to a public function from outside the modelled contracts: from a user (`caller = sender`),

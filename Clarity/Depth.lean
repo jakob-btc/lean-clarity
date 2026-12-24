@@ -120,7 +120,9 @@ theorem callN_upto (w : World) : ∀ (d k : Nat) i c p f vs s, (callN w d i c p 
       · exact .rfl
       · split
         · exact .rfl
-        · exact closeCall_upto (eval_upto (callN_upto w d k) _ _ _ _)
+        · split
+          · exact closeCall_upto (eval_upto (callN_upto w d k) _ _ _ _)
+          · exact .rfl
 
 /-- **An answer at one depth is the answer at every greater depth.** An answer is any run that doesn't get `stuck`, an abort included. -/
 theorem callN_deeper {w : World} {d e : Nat} (hd : d ≤ e) {i c p f vs s} (h : ∀ r, callN w d i c p f vs s ≠ .stuck r) :

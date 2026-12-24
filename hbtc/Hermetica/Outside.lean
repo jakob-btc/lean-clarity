@@ -46,8 +46,6 @@ set_option hygiene false in
 /-- The rest of a transfer of `p`'s coins, `p` being the sender or caller: stop, or move them. -/
 macro "move_coins" : tactic => `(tactic| (
   subst p
-  cases a <;> try (clar_step; done)
-  cases q <;> try (clar_step; done)
   clar_run <;> first 
     | exact h0
     | exact hr
@@ -78,6 +76,9 @@ theorem sbtc_transfer_outside (d : Nat) (inter : Bool) (ctx : Ctx) (args : List 
   simp only [clar_find] at *
   rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> try (clar_step; done)
   clar_step
+  clar_args h
+  obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, -⟩ := h
+  clar_step
   split
   · move_coins
   · clar_step
@@ -99,7 +100,7 @@ macro "check_then_move" : tactic => `(tactic| (
     | bool b =>
       cases b <;> clar_step [hb]
       · move_coins
-      · have hy := check_unchanged d (callee false ⟨u, v, token⟩ token) [p, q] s
+      · have hy := check_unchanged d (callee false ⟨u, v, token⟩ token) [.principal p, .principal q] s
         simp only [clar_find] at hy
         generalize callN hbtc _ _ _ _ "check-is-not-full-two" _ _ = y at hy ⊢
         rcases y with ⟨w, t⟩ | ⟨w, t⟩ | ⟨w, t⟩ | w <;> try simp only [Out.leaves_ok, Out.leaves_ret, Out.leaves_abort] at hy
@@ -120,6 +121,9 @@ theorem hbtc_transfer_outside (d : Nat) (inter : Bool) (ctx : Ctx) (args : List 
   have h0 := hr
   simp only [clar_find] at *
   rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> try (clar_step; done)
+  clar_step
+  clar_args h
+  obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, -⟩ := h
   clar_step
   split
   · check_then_move

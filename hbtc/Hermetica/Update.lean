@@ -71,6 +71,7 @@ theorem run_ops_err (d : Nat) (u v : Principal) (ops : List Op) (s : State) (e :
   | cons o os ih =>
     simp only [List.map_cons, foldVals, clar_find, opValue, op]
     clar_step
+    clar_args he
     exact ih e
 
 theorem run_ops (d : Nat) (u v : Principal) (ops : List Op) (s : State) (h : Typed s) :
@@ -221,6 +222,7 @@ theorem any_update (d : Nat) (ctx : Ctx) (s : State) (h : Typed s) (ops : List O
         v = .ok (.bool true) ∧ hasRole s.map 6 ctx.self = true ∧ Updated s ops reward sh s' ∨ ∃ e, v = .err e := by
   simp only [clar_find]
   clar_step [h, checked]
+  clar_args ha
   -- the price before
   generalize hx : callN hbtc _ _ _ _ "get-share-price" _ _ = x
   rcases Out.Sat.use hx (share_price _ _ _ s h) with ⟨v, s0, rfl, rfl, e, hp0⟩ | ⟨e, s0, rfl⟩ <;> clear hx

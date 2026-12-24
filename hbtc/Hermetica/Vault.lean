@@ -141,7 +141,7 @@ theorem sbtc_transfer (d : Nat) (ctx : Ctx) (a : Nat) (p q : Principal) (memo : 
        | exact .inl (by assumption)
        | exact .inr (.inl (by assumption))
        | exact .inr (.inr (.inl (by first | assumption | omega)))
-       | exact .inr (.inr (.inr (by simp_all [eq_comm]))))
+       | exact .inr (.inr (.inr (by simp_all only [not_or, eq_comm, not_false_eq_true, and_self]))))
 
 /-! ## Requesting -/
 
