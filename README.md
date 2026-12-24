@@ -1,5 +1,7 @@
 # lean-clarity
 
+[![check](https://github.com/jakob-btc/lean-clarity/actions/workflows/check.yml/badge.svg?branch=main)](https://github.com/jakob-btc/lean-clarity/actions/workflows/check.yml)
+
 Machine-checked proofs about [Clarity](https://docs.stacks.co/reference/clarity) smart contracts, in [Lean 4](https://lean-lang.org).
 
 Tests try some inputs. A proof covers all of them: every amount, every caller, and any number of transactions. lean-clarity runs your
@@ -61,6 +63,7 @@ To use it for your own contracts, [install Lean](https://lean-lang.org/install/)
 - [Guide](docs/guide.md): set up a project, write proofs, and compare the model with your contracts
 - [The model](docs/model.md): what is supported, what you have to trust, and known differences from the VM
 - [Development](docs/development.md): checks, the comparison with the VM, and the repository's layout
+- [Contributing](CONTRIBUTING.md) and [reporting a security problem](SECURITY.md)
 
 ## Licence
 
