@@ -80,7 +80,7 @@ theorem inside {P : State → Prop} {p : Principal} {f : String} (h : ∀ fd, hb
 
 theorem sbtc_kept (d : Nat) (inter : Bool) (ctx : Ctx) (args : List Value) (s : State) (ho : ctx.Outside reserves)
     (hi : inter = true ∨ ctx.self = sbtc) : (callN hbtc d inter ctx sbtc "transfer" args s).Leaves (Kept s) := by
-  refine deeper 8 ?_
+  refine callN_leaves_deeper 8 ?_
   refine inside (by decide +kernel) (fun u v hu hv => ?_) inter ctx ho hi
   refine callN_takes (Kept.refl s) fun fd hf hl ht => ?_
   simp only [clar_find, Option.some.injEq] at hf
@@ -98,7 +98,7 @@ theorem sbtc_kept (d : Nat) (inter : Bool) (ctx : Ctx) (args : List Value) (s : 
 theorem withdraw_kept (d : Nat) (inter : Bool) (ctx : Ctx) (args : List Value) (s : State) (ho : ctx.Outside reserves)
     (hi : inter = true ∨ ctx.self = SbtcWithdrawal.contract.id) :
     (callN hbtc d inter ctx SbtcWithdrawal.contract.id "initiate-withdrawal-request" args s).Leaves (Kept s) := by
-  refine deeper 8 ?_
+  refine callN_leaves_deeper 8 ?_
   refine inside (by decide +kernel) (fun u v hu hv => ?_) inter ctx ho hi
   refine callN_takes (Kept.refl s) fun fd hf hl ht => ?_
   simp only [clar_find, Option.some.injEq] at hf
@@ -184,7 +184,7 @@ theorem payment_kept (d : Nat) (R : Principal) (hR : R ∈ reserves) (inter : Bo
   simp only [reserves, List.mem_cons, List.not_mem_nil, or_false] at hR
   rcases hR with rfl | rfl
   all_goals
-    refine deeper 8 ?_
+    refine callN_leaves_deeper 8 ?_
     refine inside (by decide +kernel) (fun u v hu hv => ?_) inter ctx ho hi
     refine callN_takes (Kept.refl s) fun fd hf hl ht => ?_
     simp only [clar_find, Option.some.injEq] at hf

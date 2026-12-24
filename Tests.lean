@@ -236,7 +236,11 @@ def only (who : Who) (f : String) (more : List Key := []) : Bool :=
 #guard only .caller "(define-public (f) (begin (unwrap! (check contract-caller) (err u7)) (ok (var-set n u1))))"
 #guard only .sender "(define-public (f) (begin (asserts! (and (is-eq (var-get n) u0) (is-owner)) ERR) (ok (var-set n u1))))"
 #guard only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq tx-sender ADMIN)) ERR) (ok (var-set n u1))))" [.address (.contract 5 "boss")]
+#guard only .sender "(define-constant BOSS tx-sender) (define-public (f) (begin (asserts! (is-eq tx-sender BOSS) ERR) (ok (var-set n u1))))" [.address (.standard 5)]
 -- and what isn't one
+#guard !only .caller "(define-public (f) (as-contract? () (try! (check contract-caller))))"
+#guard !only .sender "(define-public (f) (begin (try! (check (var-get other))) (ok (var-set n u1))))"
+#guard !only .sender "(define-read-only (f) (begin (asserts! (is-owner) ERR) (ok true)))"
 #guard !only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq tx-sender ADMIN)) ERR) (ok (var-set n u1))))"
 #guard !only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (var-get other)) ERR) (ok (var-set n u1))))"
 #guard !only .caller "(define-public (f) (begin (asserts! (is-eq tx-sender (var-get owner)) ERR) (ok (var-set n u1))))"
@@ -249,5 +253,19 @@ def only (who : Who) (f : String) (more : List Key := []) : Bool :=
 #guard !only .sender "(define-public (f (who principal)) (begin (asserts! (is-eq who (var-get owner)) ERR) (ok (var-set n u1))))"
 #guard !only .sender "(define-public (f (who principal)) (begin (asserts! (same who (var-get owner)) ERR) (ok (var-set n u1))))"
 #guard !only .sender "(define-public (f) (if (is-owner) (ok (var-set n u1)) (set)))"
+
+/-- The same across two contracts: `f` calls `check` of the first with `arg`. -/
+def across (who : Who) (check arg : String) (byCheck : Bool := false) : Bool :=
+  match load ("(define-data-var owner principal tx-sender) (define-read-only (given (p principal)) (ok (asserts! (is-eq p (var-get owner)) (err u1))))
+    (define-read-only (signer (p principal)) (ok (asserts! (is-eq tx-sender (var-get owner)) (err u1))))
+    (define-read-only (direct (p principal)) (ok (asserts! (is-eq contract-caller (var-get owner)) (err u1))))"),
+    Parse.contract (.contract 5 "u") 4 s!"(define-public (f) (begin (try! (contract-call? .t {check} {arg})) (ok true)))" with
+  | .ok c, .ok e => onlyFor [c, e] e.id "f" who (if byCheck then { checks := [(c.id, check)] } else { keys := [.var c.id "owner"] })
+  | _, _ => false
+#guard across .caller "given" "contract-caller" && across .sender "given" "tx-sender" && across .sender "signer" "contract-caller"
+#guard !across .caller "given" "tx-sender" && !across .sender "given" "contract-caller" && !across .caller "signer" "contract-caller"
+-- there, `contract-caller` is the contract in between
+#guard !across .caller "direct" "contract-caller" && !across .sender "direct" "tx-sender"
+#guard across .sender "given" "tx-sender" true && !across .sender "given" "contract-caller" true
 
 end Tests

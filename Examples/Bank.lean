@@ -133,7 +133,7 @@ theorem bank_changes (f : String) (hf : f ∈ ["deposit", "withdraw"]) (d : Nat)
 inductive Action where
   | deposit (a : Nat)
   | withdraw (a : Nat)
-  | transfer (a : Nat) (src dst : Principal)
+  | transfer (a : Nat) (src dst : Principal) (memo : Option Value)
   | mint (a : Nat) (to : Principal)
 
 /-- The state that a call leaves, whether it succeeds or not. The caller may be a user or another contract. -/
@@ -142,7 +142,7 @@ def Action.run (d : Nat) (ctx : Ctx) (s : State) (x : Action) : State :=
   match x with
   | .deposit a => send bank "deposit" [.uint a]
   | .withdraw a => send bank "withdraw" [.uint a]
-  | .transfer a src dst => send coin "transfer" (transferArgs a src dst none)
+  | .transfer a src dst memo => send coin "transfer" (transferArgs a src dst memo)
   | .mint a to => send coin "mint" [.uint a, .principal to]
 
 theorem mint (d : Nat) (ctx : Ctx) (s : State) (a : Nat) (to : Principal) :
@@ -189,9 +189,9 @@ theorem Solvent.step {s : State} (h : Solvent s) (d : Nat) (ctx : Ctx) (hu : ctx
       · have c := r.coins bank; have e := r.total; have := h.held
         simp only [ite_true, hu.symm, ite_false] at c e; rw [c, e]; omega
     · exact r.symm ▸ h
-  | transfer a src dst =>
+  | transfer a src dst memo =>
     simp only
-    have ht := typed coin "transfer" (transferArgs a src dst none)
+    have ht := typed coin "transfer" (transferArgs a src dst memo)
     generalize hx : callN world _ _ _ _ "transfer" _ _ = x at ht ⊢
     rcases token_correct.transferred trivial hx with ⟨t, rfl, hs, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩
     · refine h.congr ht m.var m.map (m.kept fun e => hu (Eq.trans hs e.symm))

@@ -7,15 +7,17 @@ import Clarity.Typed
 
 `Sip010 w T depth` says that contract `T.contract` is a correct standard token:
 
-* `transfer` moves exactly the given amount from the sender to the recipient, if `T.may` allows it, and changes nothing else in any
-  contract. If not, it returns an error with a number, or aborts, and changes nothing;
-* `get-balance` and `get-total-supply` report what `T` says they do, and the other read-only functions return values of their types.
+* if `transfer` succeeds, `T.may` allowed it, and it moved exactly the given amount from the sender to the recipient and changed nothing
+  else in any contract. Otherwise it returns an error with a number, or aborts, and changes nothing;
+* `get-balance` and `get-total-supply` report what `T` says they do, and the other read-only functions return values of their types,
+  unless they abort.
 
 It doesn't say that a transfer ever succeeds, as a token may refuse one for its own reasons. `Delivers` does. Neither says anything about
 the token's other functions, such as who can mint.
 
-Prove `Sip010` once for a token, then use `Sip010.transfer` for each call to it instead of running the token's code. `Examples/Bank.lean`
-does this. A token that takes a fee, or that isn't a `define-fungible-token`, doesn't fit.
+Prove `Sip010` once for a token, then use `Sip010.transferred` for each call to it instead of running the token's code. `Examples/Bank.lean`
+does this. A token doesn't fit if it takes a fee, writes to its own storage in a transfer, or isn't a
+`define-fungible-token`. Whether a transfer prints its memo, as the standard asks, isn't checked.
 -/
 namespace Clarity
 
@@ -28,7 +30,8 @@ structure Token where
   locked : List String := []
   /-- Whose coins a call may send. The standard asks for the account that signed the transaction. Some tokens allow the caller too. -/
   may : Ctx → Principal → Prop := fun ctx src => ctx.sender = src
-  /-- What the token's storage has to hold, such as `world.Typed` if a transfer reads a blacklist. Nothing, for a simple token. -/
+  /-- What storage has to hold for transfers and balances, such as `world.Typed` if one reads a blacklist. Nothing, for
+  a simple token. -/
   needs : State → Prop := fun _ => True
 
 /-- What `p` can send. -/

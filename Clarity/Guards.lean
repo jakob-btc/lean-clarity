@@ -9,7 +9,7 @@ Many functions begin by checking who called them:
     (try! (contract-call? .roles check-is-owner contract-caller))
 
 `onlyFor w p f who guard` checks the source of `f` for this: on every path, `f` or a function it calls compares the address `who`,
-which is `tx-sender` or `contract-caller`, with one of the guard's `keys`, or passes it to one of the guard's `checks`. If that fails,
+which is `tx-sender` or `contract-caller`, with one of the guard's `keys`, or passes it to one of the guard's `checks`, which return an error if they refuse it. If that fails,
 the function returns an error, and nothing before it does more than read. The address is followed through `let`, arguments and calls.
 
 If it says yes, `contractCall_only` proves that `f` only succeeds for an address that equals one of the keys. `callN_onlyFor` is the
@@ -49,9 +49,9 @@ end
 
 /-- What an address is compared with. -/
 inductive Key where
-  /-- A data variable of a contract. A constant that depends on the state at deployment is one too, with `#` after its name. -/
+  /-- A data variable of a contract. -/
   | var (contract : Principal) (name : String)
-  /-- An address that is written out, or a constant. -/
+  /-- An address that is written out, or a constant. For `(define-constant OWNER tx-sender)` it is the address that deployed the contract. -/
   | address (p : Principal)
 deriving DecidableEq
 
@@ -165,14 +165,14 @@ end
 inductive Who where
   | sender | caller
 
-/-- Function `f` of contract `p` only succeeds for an address that `G` lets through. The checks of `G` must only read. -/
+/-- Function `f` of contract `p` only succeeds for an address that `G` lets through. -/
 def onlyFor (w : World) (p : Principal) (f : String) (who : Who) (G : Guard) (closedWorld : Bool := false) : Bool :=
-  G.checks.all (fun g => changesOnly w g.1 g.2 [] closedWorld) && match w.find p f with
+  match w.find p f with
   | none => false
   | some fd => decide (fd.kind = .pub) &&
     fnStops w closedWorld G 6 .fails p f (match who with | .sender => { sender := true } | .caller => { caller := true }) []
 
-/-- Function `f` of contract `p` cannot succeed unless `g`, which only reads, accepts its caller. -/
+/-- Function `f` of contract `p` cannot succeed unless `g` accepts its caller. -/
 def guardedBy (w : World) (p : Principal) (f : String) (g : Fn) (closedWorld : Bool := false) : Bool :=
   onlyFor w p f .caller { checks := [g] } closedWorld
 
@@ -767,8 +767,6 @@ theorem callN_onlyFor {w : World} {p : Principal} {f : String} {who : Who} {G : 
     (h : onlyFor w p f who G closedWorld = true) (d : Nat) (ctx : Ctx) (args : List Value) (s : State)
     (hG : G.Stops w (match who with | .sender => ctx.sender | .caller => ctx.self) s) : (callN w d true ctx p f args s).Fails := by
   unfold onlyFor at h
-  simp only [Bool.and_eq_true] at h
-  replace h := h.2
   split at h
   · exact absurd h Bool.false_ne_true
   · simp only [Bool.and_eq_true] at h

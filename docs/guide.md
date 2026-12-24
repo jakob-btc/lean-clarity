@@ -114,10 +114,12 @@ contractCall_only (who := .caller) (keys := [.var owned "owner"]) (by decide +ke
 ```
 
 It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`.
-A key can also be a fixed address, `.address p`, and with several keys the address was one of them. The check follows the address through
+A key can also be a fixed address, `.address p`, and with several keys the address was one of them. For a constant such as
+`(define-constant OWNER tx-sender)`, that is the address that deployed the contract. The check follows the address through
 `let`, arguments, private functions and calls to other contracts. It understands `asserts!`, `try!`, `unwrap!`, `if`, `and` and `or`.
 
-If who may call is kept in a map, prove once which addresses the checking function refuses (`Refuses`), then use `callN_guarded`. The
+If who may call is kept in a map, and a function checks it and returns an error, prove once which addresses that function refuses
+(`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
 [hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
 
 ## Use a standard token
@@ -137,7 +139,7 @@ rcases token_correct.transferred (memo := none) trivial hx with ⟨t, rfl, -, m�
 
 Here `m : TokenMoved …` says what moved, and `m.var` and `m.map` that storage is as before. `Sip010` allows a token that refuses every
 transfer. If you need one to succeed, prove `Token.Delivers` too. Read the `Token` that a theorem is about: its field `may` says whose
-coins a call may send.
+coins a call may send, and `needs` what storage has to hold.
 
 ## Say what storage holds
 
@@ -174,7 +176,8 @@ The fields of a tuple are in alphabetical order.
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
 - **`onlyFor` is about one address.** In `(or (is-eq tx-sender A) (is-eq contract-caller B))` there are two, so run such a function
-  instead. The same goes for an owner that is read through a function or a `let`.
+  instead. The same goes for an owner that is read through a function or a `let`, for a check inside `not`, `match` or `unwrap-panic`,
+  for one that returns `false` after reading a map, and for one more than six calls deep.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.
 

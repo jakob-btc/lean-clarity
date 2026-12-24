@@ -96,7 +96,7 @@ end ClaimsSound
 
 theorem read_custom (d : Nat) (u v : Principal) (args : List Value) (s : State) :
     (callN hbtc d false ⟨u, v, accounts⟩ accounts "get-custom-exit-fee" args s).Leaves (ChangedOnly [] s) := by
-  refine deeper 1 ?_
+  refine callN_leaves_deeper 1 ?_
   have := callN_changesOnly (w := hbtc) (p := accounts) (f := "get-custom-exit-fee") (cells := []) (by decide +kernel) (d + 1) ⟨u, v, v⟩ args s
   rwa [callN_ext _ _ _ _ _ _ _ (by decide +kernel)] at this
 
@@ -106,7 +106,7 @@ clar_stop "state-hbtc-v1.get-custom-exit-fee"
 theorem custom_iter {f : String} (hf : f = "set-custom-exit-fee-iter" ∨ f = "remove-custom-exit-fee-iter") (d : Nat) (inter : Bool) (ctx : Ctx)
     (args : List Value) (s : State) (hi : inter = true ∨ ctx.self = accounts) :
     (callN hbtc d inter ctx accounts f args s).Leaves fun t => CustomCapped s → CustomCapped t := by
-  refine deeper 8 ?_
+  refine callN_leaves_deeper 8 ?_
   rw [callN_succ]
   cases inter with
   | true => rcases hf with rfl | rfl <;> simp only [clar_find] <;> clar_step

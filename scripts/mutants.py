@@ -31,7 +31,7 @@ CONTRACT = [
     ("owned: anyone may set the fee", OWNED, "(try! (check-is-owner contract-caller))", "true", ""),
     ("owned: the owner check comes too late", OWNED, "(begin\n    (try!", "(begin (var-set fee u0)\n    (try!", ""),
     ("owned: the owner is not compared", OWNED, "(is-eq who (var-get owner))", "true", ""),
-    ("split: the second payment comes from the bank", SPLIT, "(contract-call? .coin transfer amount tx-sender second)", "(contract-call? .bank withdraw amount)", ""),
+    ("split: the second payment comes from the bank", SPLIT, "(contract-call? .coin transfer amount tx-sender second none)", "(contract-call? .bank withdraw amount)", ""),
     ("market: the market is paid instead of the seller", MARKET, "(stx-transfer? (get price listing) tx-sender (get seller listing))", "(stx-transfer? (get price listing) tx-sender current-contract)", ""),
     ("market: a sold item stays listed", MARKET, "(map-delete listings id)", "true", "(define-public (buy"),
     ("market: anyone may cancel a listing", MARKET, "(asserts! (is-eq tx-sender (get seller listing)) ERR_SELLER)", "true", ""),

@@ -9,11 +9,6 @@ clock only moves forward. `Rules` say what a theorem assumes on top of that. The
 namespace Hermetica
 open Clarity
 
-/-- To show what a call leaves, some more depth can be assumed. -/
-theorem deeper {P : State → Prop} (n : Nat) {d : Nat} {inter : Bool} {ctx : Ctx} {p : Principal} {f : String} {args : List Value} {s : State}
-    (h : (callN hbtc (d + n) inter ctx p f args s).Leaves P) : (callN hbtc d inter ctx p f args s).Leaves P :=
-  callN_leaves_deeper n h
-
 /-- The nine contracts that the access table covers. -/
 def ours : List Principal := [controller, accounts, hq, reserve, reserveFund, token, vault, blacklist, feeCollector]
 
