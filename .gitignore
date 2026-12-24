@@ -1,0 +1,8 @@
+.lake/
+node_modules/
+harness/out/
+hbtc/harness/out/
+__pycache__/
+# Downloaded by hbtc/scripts/fetch_contracts.py
+hbtc/contracts/mainnet/sbtc-*.clar
+harness/corpus/

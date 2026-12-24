@@ -1,0 +1,13 @@
+;; Harness only. A token that misbehaves: it can refuse to give a balance, and it moves one more than asked.
+(impl-trait .sip-010-trait.sip-010-trait)
+(define-fungible-token odd)
+(define-data-var broken bool false)
+(define-public (break (on bool)) (ok (var-set broken on)))
+(define-public (mint (amount uint) (to principal)) (ft-mint? odd amount to))
+(define-public (transfer (amount uint) (from principal) (to principal) (memo (optional (buff 34)))) (ft-transfer? odd (+ amount u1) from to))
+(define-read-only (get-balance (who principal)) (if (var-get broken) (err u7) (ok (ft-get-balance odd who))))
+(define-read-only (get-total-supply) (ok (ft-get-supply odd)))
+(define-read-only (get-name) (ok "Odd"))
+(define-read-only (get-symbol) (ok "ODD"))
+(define-read-only (get-decimals) (ok u8))
+(define-read-only (get-token-uri) (ok none))

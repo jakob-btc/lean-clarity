@@ -1,0 +1,17 @@
+[
+  ["sbtc-registry", "hbtc/contracts/mainnet/sbtc-registry.clar", 3, "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4"],
+  ["sbtc-token", "hbtc/contracts/mainnet/sbtc-token.clar", 3, "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4"],
+  ["sbtc-withdrawal", "hbtc/contracts/mainnet/sbtc-withdrawal.clar", 3, "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4"],
+  ["sip-010-trait", "hbtc/contracts/mainnet/sip-010-trait.clar", 4],
+  ["vault-trait-v1", "hbtc/contracts/mainnet/vault-trait-v1.clar", 4],
+  ["hq-v1", "hbtc/contracts/mainnet/hq-v1.clar", 4],
+  ["blacklist-v1", "hbtc/contracts/mainnet/blacklist-v1.clar", 4],
+  ["token-hbtc", "hbtc/contracts/mainnet/token-hbtc.clar", 4],
+  ["state-hbtc-v1", "hbtc/contracts/mainnet/state-hbtc-v1.clar", 4],
+  ["reserve-hbtc-v1", "hbtc/contracts/mainnet/reserve-hbtc-v1.clar", 4],
+  ["reserve-fund-hbtc-v1", "hbtc/contracts/mainnet/reserve-fund-hbtc-v1.clar", 4],
+  ["fee-collector-hbtc-v1", "hbtc/contracts/mainnet/fee-collector-hbtc-v1.clar", 4],
+  ["controller-hbtc-v1", "hbtc/contracts/mainnet/controller-hbtc-v1.clar", 4],
+  ["vault-hbtc-v1-2", "hbtc/contracts/mainnet/vault-hbtc-v1-2.clar", 4],
+  ["odd-token", "hbtc/harness/odd-token.clar", 4]
+]

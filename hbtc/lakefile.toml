@@ -1,0 +1,16 @@
+name = "hbtc"
+defaultTargets = ["Hermetica"]
+
+[[require]]
+name = "lean-clarity"
+path = ".."
+
+[[input_dir]]
+name = "mainnet"
+path = "contracts/mainnet"
+text = true
+filter.extension = ["clar"]
+
+[[lean_lib]]
+name = "Hermetica"
+needs = ["mainnet"]

@@ -1,0 +1,114 @@
+[
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.sip-010-trait",
+    "file": "sip-010-trait.clar",
+    "sha256": "82599c0807bb7543b28284919a15c836546c95327be243814f76c6dc7a713d8b",
+    "clarity_version": 4,
+    "publish_height": 6376551,
+    "tx_id": "0xc0356d6c73e0497d94092277be9ac5bb666bad8349058d52637b21409e3169d6"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.vault-trait-v1",
+    "file": "vault-trait-v1.clar",
+    "sha256": "3d4203192a5d3b314b004809c0d039381d134a6dc045a43efa404542d9cd64b7",
+    "clarity_version": 4,
+    "publish_height": 6376641,
+    "tx_id": "0x4b1e2128028e6ed778e44f30244c830d6b616131c9a7e10a4194d059322a5657"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.blacklist-v1",
+    "file": "blacklist-v1.clar",
+    "sha256": "5545f42338a7c2e6bb14b145b65ff0e5997b3239422ed035ad5a305b96461d94",
+    "clarity_version": 4,
+    "publish_height": 6376541,
+    "tx_id": "0x0f1ad52bafc2099b9b75ecff15933546dc09a4c60ed93f902998c7eb570563e9"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.hq-v1",
+    "file": "hq-v1.clar",
+    "sha256": "4544940a3d3330ecd835765cc837c7e5b2fec8d72734788b54042110a19287d2",
+    "clarity_version": 4,
+    "publish_height": 6376535,
+    "tx_id": "0x834662426960938e9d483ebfb7ecae90a6c5c0d4327e2cb4011700387d2167bf"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.token-hbtc",
+    "file": "token-hbtc.clar",
+    "sha256": "ba751ca615c2cd4b0d3bcbd14150e543c4ef5b6239b776b7b69cc4576a05ef00",
+    "clarity_version": 4,
+    "publish_height": 6376582,
+    "tx_id": "0x99e0e204634af511074897cae5d7b79602a808b1b4569a7f900fedb0ec2af245"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.state-hbtc-v1",
+    "file": "state-hbtc-v1.clar",
+    "sha256": "118364278ca354cd13c76148de9c72396296a146e716a7cdef2025b6e6b2e43f",
+    "clarity_version": 4,
+    "publish_height": 6376596,
+    "tx_id": "0x49512dd2cf400a9b1ace64687d386b3d3d1ad40444de83f6dda1c29cebe01919"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.reserve-hbtc-v1",
+    "file": "reserve-hbtc-v1.clar",
+    "sha256": "de1154b4fdb804e6b71606179975f0fb8824411fb7b55208df6be11693397d15",
+    "clarity_version": 4,
+    "publish_height": 6376604,
+    "tx_id": "0xb8ce9c1fb139bc4338ae3b6d6c5fa4525fafb87ed9f9ce515b213a0cc0022449"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.reserve-fund-hbtc-v1",
+    "file": "reserve-fund-hbtc-v1.clar",
+    "sha256": "977a80b598da4fc5f34323c008cd3d95ee9aba40536c29b8bd2f906b3b5d17cd",
+    "clarity_version": 4,
+    "publish_height": 6376601,
+    "tx_id": "0xdd73e479841dbedba4fa6eee29be9dcef5d64e6093b905016ec1ba74dabba2ba"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.fee-collector-hbtc-v1",
+    "file": "fee-collector-hbtc-v1.clar",
+    "sha256": "0dd674f6186a5f1bc72c7efdfccc819ae92ac38ba153901a432c4feeffed3e47",
+    "clarity_version": 4,
+    "publish_height": 6376623,
+    "tx_id": "0x87f8c3bc9625579280050678cdddf46b00f678009be32aab76e5d9beca4e7056"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.controller-hbtc-v1",
+    "file": "controller-hbtc-v1.clar",
+    "sha256": "bd8527710bd6b8ac31d3a3c6b90d94360c80bd1b095673a62711e8c6c7e1b1e0",
+    "clarity_version": 4,
+    "publish_height": 6376618,
+    "tx_id": "0x8a6cfafb63b1fb9549d42789cf2b9a160bcf5859257f4c578451d77dafd0a2e0"
+  },
+  {
+    "contract": "SP1S1HSFH0SQQGWKB69EYFNY0B1MHRMGXR3J1FH4D.vault-hbtc-v1-2",
+    "file": "vault-hbtc-v1-2.clar",
+    "sha256": "bb2576db30a8e45d5bb3322614606151c74bd351c6dcbf65ec65ed6ac60194dd",
+    "clarity_version": 4,
+    "publish_height": 7437511,
+    "tx_id": "0x2e143b49461ce9185de3f91d8f62f27af8720babaeffa44ee360c7b321793904"
+  },
+  {
+    "contract": "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-registry",
+    "file": "sbtc-registry.clar",
+    "sha256": "6769b24ae384bf5c3a15922a8ed42298b6bb7723ae30cf59c8619c172f500887",
+    "clarity_version": 3,
+    "publish_height": 328228,
+    "tx_id": "0x6eb6e597ee1395ca681163bf0596713beffb0bc554524f877824fc8af0b003b5"
+  },
+  {
+    "contract": "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token",
+    "file": "sbtc-token.clar",
+    "sha256": "8f0a0edd55fa25613aac50769cf18a671227333850950d4f7f1f913ea0a9c8d1",
+    "clarity_version": 3,
+    "publish_height": 328228,
+    "tx_id": "0xead2080826685a98886891cbd9b288d367ae19b357353c71fff4a3330da582c8"
+  },
+  {
+    "contract": "SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-withdrawal",
+    "file": "sbtc-withdrawal.clar",
+    "sha256": "104a89bc5b54bb5c8c8c1429e2e10e43e324e00249a096f04084d536055e1e71",
+    "clarity_version": 3,
+    "publish_height": 328228,
+    "tx_id": "0xc93cd38abe821180e4d3fd004285de15f73ba914b18acba7adc003163470df5a"
+  }
+]

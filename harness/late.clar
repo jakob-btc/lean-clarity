@@ -1,0 +1,11 @@
+;; Constants that depend on the state when the contract is deployed: they keep that value.
+(define-constant START burn-block-height)
+(define-constant LATER (+ START STEP))
+(define-constant STEP (begin (var-set count (+ (var-get count) u1)) (var-get count)))
+(define-constant NAMES (map double (list u1 u2 (var-get count))))
+(define-constant FACE (contract-call? .rules-other poke u3))
+(define-constant OWNER tx-sender)
+(define-data-var count uint u5)
+(define-private (double (x uint)) (* x STEP))
+(define-public (all) (ok { since: (- burn-block-height START), later: (- LATER START), step: STEP, names: NAMES, face: FACE, owner: OWNER, count: (var-get count) }))
+(define-public (bump) (begin (var-set count (+ (var-get count) u1)) (ok (double u1))))

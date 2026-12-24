@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Plant bugs and confirm the checks notice them.
+
+A contract bug must break a proof. An interpreter or parser bug must break the comparison with what the
+official VM recorded (run scripts/compare.sh first). Each bug goes into its own temporary copy of the repository.
+
+usage: mutants.py [parallel jobs] [part of a name …]
+"""
+import os, pathlib, subprocess, sys, tempfile
+from concurrent.futures import ThreadPoolExecutor
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX = (
+    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax"))
+
+BANK, COIN, OWNED, SPLIT, MARKET = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market"))
+
+# name, file, old text, new text (first occurrence after the anchor), anchor
+CONTRACT = [
+    ("bank: a withdrawal leaves the balance", BANK, "(- balance amount)", "balance", "(define-public (withdraw"),
+    ("bank: a withdrawal leaves the total", BANK, "(- (var-get total) amount)", "(var-get total)", ""),
+    ("bank: a deposit is counted twice", BANK, "(+ (var-get total) amount)", "(+ (var-get total) amount amount)", ""),
+    ("bank: the depositor pays another user", BANK, "tx-sender current-contract", "tx-sender 'SP000000000000000000002Q6VF78", ""),
+    ("coin: anyone may move anyone's coins", COIN, "(asserts! (is-eq tx-sender sender) ERR_NOT_OWNER)", "true", ""),
+    ("owned: anyone may set the fee", OWNED, "(try! (check-is-owner contract-caller))", "true", ""),
+    ("owned: the owner check comes too late", OWNED, "(begin\n    (try!", "(begin (var-set fee u0)\n    (try!", ""),
+    ("owned: the owner is not compared", OWNED, "(is-eq who (var-get owner))", "true", ""),
+    ("split: the second payment comes from the bank", SPLIT, "(contract-call? .coin transfer amount tx-sender second)", "(contract-call? .bank withdraw amount)", ""),
+    ("market: the market is paid instead of the seller", MARKET, "(stx-transfer? (get price listing) tx-sender (get seller listing))", "(stx-transfer? (get price listing) tx-sender current-contract)", ""),
+    ("market: a sold item stays listed", MARKET, "(map-delete listings id)", "true", "(define-public (buy"),
+    ("market: anyone may cancel a listing", MARKET, "(asserts! (is-eq tx-sender (get seller listing)) ERR_SELLER)", "true", ""),
+    ("market: an item is listed without handing it over", MARKET, "(try! (nft-transfer? item id tx-sender current-contract))", "true", "(define-public (offer"),
+    ("market: every item sells for the same price", MARKET, "(try! (stx-transfer? (get price listing)", "(try! (stx-transfer? u1", ""),
+]
+# Harmless changes that the proofs must survive.
+CONTROLS = [
+    ("control: a different error code", BANK, "u200", "u201", ""),
+    # the subtraction further down then aborts instead
+    ("control: no check of the balance", BANK, "(asserts! (>= balance amount) ERR_BALANCE)", "true", ""),
+]
+
+# At least one for each kind of behaviour that the model must share with the VM.
+MODEL = [
+    ("addition wraps around", "if a + b ≤ maxUint then .ok (a + b) s else .abort .overflow s", ".ok ((a + b) % (maxUint + 1)) s", ""),
+    ("a private call undoes its changes on an error", "| .priv => .ok v s'", "| .priv => match v with | .err _ => .ok v s | _ => .ok v s'", "def finish"),
+    ("a called contract sees the original caller", "{ sender := ctx.sender, caller := ctx.self, self := p }", "{ sender := ctx.sender, caller := ctx.caller, self := p }", "def callee"),
+    ("an early exit inside as-contract? undoes its changes", "fun s'' => .ret v s''", "fun _ => .ret v s", "def closeAsContract"),
+    ("minting zero succeeds", "if a = 0 then .ok (.err (.uint 1)) s", "if a = 0 then .ok (.ok (.bool true)) s", "| .ftMint t"),
+    ("unwrap-panic returns early instead of aborting", ".abort .unwrapPanic s", ".ret .none s", "| .unwrapPanic, [.none]"),
+    ("a trait call keeps the caller", "h.call true ctx p f vs s", "h.call true { ctx with self := ctx.caller } p f vs s", "| .callTrait x t f args, s"),
+    ("map stops at the first error", "(mapVals h ctx f rest s).bind fun vs s => .ok (v :: vs) s", "match v with | .err _ => .ok [v] s | _ => (mapVals h ctx f rest s).bind fun vs s => .ok (v :: vs) s", "def mapVals"),
+    ("an allowance ignores burns", ".move src ctx.self t a)", ")", "| .ftBurn t"),
+    ("division rounds up", "(a / b) s", "((a + b - 1) / b) s", ""),
+    ("subtraction stops at zero", "if b ≤ a then .ok (a - b) s else .abort .underflow s", ".ok (a - b) s", ""),
+    ("a failed public call keeps its changes", "| .err _ => .ok v s\n", "| .err _ => .ok v s'\n", "def finish"),
+    ("a read-only call keeps its changes", "| .readOnly => .ok v s\n", "| .readOnly => .ok v s'\n", "def finish"),
+    ("allowances are never exceeded", "if limit < total then some i", "if false then some i", "def violation"),
+    ("transfer to oneself succeeds", "else if src = dst then .ok (.err (.uint 2)) s", "else if false then .ok (.err (.uint 2)) s", ""),
+    ("try! ignores errors", "| .err v => .ret (.err v) s", "| .err v => .ok v s", "| .tryE e, s"),
+    ("buff-to-uint-be reads little-endian", "bs.foldl (256 * · + ·) 0", "bs.reverse.foldl (256 * · + ·) 0", ""),
+    ("deployment skips top-level expressions", "[] e s).bind fun v s =>", "[] e s).bind fun v t => let s := (match n with | some _ => t | none => s);", "def deploy"),
+    ("as-contract? keeps the original sender", "{ ctx with sender := ctx.self, caller := ctx.self }", "{ ctx with caller := ctx.self }", ""),
+    ("a supply cap is ignored", "decide (cap < n)", "false", "def overCap"),
+    ("anyone may send another's STX", "else if src ≠ ctx.sender then .ok (.err (.uint 4)) s", "else if false then .ok (.err (.uint 4)) s", "| .stxTransfer,"),
+    ("an STX transfer checks the balance first", "if a = 0 then .ok (.err (.uint 3)) s\n    else if src = dst", "if s.stx src < a then .ok (.err (.uint 1)) s else if a = 0 then .ok (.err (.uint 3)) s\n    else if src = dst", "| .stxTransfer,"),
+    ("STX burned does not count against an allowance", ".moveStx src a)", ")", "| .stxBurn,"),
+    ("STX that left is not added up", "a + stxTotal owner rest", "stxTotal owner [] + a", "def stxTotal"),
+    ("an NFT moves whoever owns it", "if p = src then .ok (.ok (.bool true)) ((s.setNft ctx.self t i (some dst))", "if true then .ok (.ok (.bool true)) ((s.setNft ctx.self t i (some dst))", "| .nftTransfer t,"),
+    ("minting an NFT twice succeeds", "| some _ => .ok (.err (.uint 1)) s", "| some _ => .ok (.ok (.bool true)) s", "| .nftMint t,"),
+    ("restrict-assets? watches the sender", "closeAsContract o as s", "closeAsContract ctx.sender as s", "| .restrict o ks es body, s"),
+    ("as-contract keeps the original caller", "{ ctx with sender := ctx.self, caller := ctx.self }", "{ ctx with sender := ctx.self }", "| .asSelf body, s"),
+    ("unwrap! runs its fallback only when it's needed", "(eval h ctx env o s).bind fun t s =>", "(match v with | .ok _ | .some _ => (Out.ok v s : Out Value) | _ => eval h ctx env o s).bind fun t s =>", "| .unwrapE e o, s"),
+    ("unwrap-err! runs its fallback only when it's needed", "(eval h ctx env o s).bind fun t s =>", "(match v with | .err _ => (Out.ok v s : Out Value) | _ => eval h ctx env o s).bind fun t s =>", "| .unwrapErrE e o, s"),
+    ("a contract can call itself through a trait", "if p = ctx.self then .abort .check s else", "", "| .callTrait x t f args, s"),
+    ("a contract that doesn't fit a trait is called", "| .differs => .abort .check s", "| .differs => r", "def Fit.close"),
+    ("a result that doesn't fit a trait is returned", "if t.holds v = true then .ok v s", "if true then .ok v s", "def Fit.close"),
+    ("tokens moved in a transaction are never too many", "decide (maxUint < movedTotal", "decide (maxUint * maxUint < movedTotal", "def tooMuchMoved"),
+    ("a contract sees the block it runs in", "if h < s.height then", "if h ≤ s.height then", "def aboutBlock"),
+    ("a burn leaves the supply of STX", ".setStxSupply (s.stxSupply - a)", ".setStxSupply s.stxSupply", "| .stxBurn,"),
+    ("filter keeps what it should drop", "if b = true then v :: vs else vs", "if b = false then v :: vs else vs", "def filterVals"),
+]
+BUILTIN = [
+    ("to-uint takes a negative number", "if 0 ≤ i then .value (.uint i.toNat) else .error .underflow", ".value (.uint i.toNat)", ""),
+    ("shifts go past 127", "(a * 2 ^ (n % 128) % 2 ^ 128)", "(a * 2 ^ (n % 129) % 2 ^ 128)", "| .shiftLeft, [.uint a"),
+    ("slice? allows an empty piece at the end", "i < vs.length ∧ j", "i ≤ vs.length ∧ j", "| .slice,"),
+    ("numbers are hashed highest byte first", "some (Hash.toBytesLE 16 n)", "some (Hash.toBytesBE 16 n)", "def hashInput"),
+    ("replace-at? takes an empty buffer", "else .error .check", "else .value .none", "| .replaceAt,"),
+    ("a key is looked at before the signature", "decide (64 ≤ b.length ∧ b.getD 64 0 ≤ 3)", "true", "| .signed k1,"),
+    ("any text can be a token's name", "if isTokenName t = true then", "if true then", "| .tokenName,"),
+    ("a principal of the wrong network is accepted", "if v ∈ versions then", "if true then", "| .construct versions,"),
+    ("a list is serialized without its length", "11 :: Hash.toBytesBE 4 vs.length ++", "11 ::", "def Value.serialize"),
+]
+
+# That `impl-trait` counts can't show in a recording: the VM checks it at deployment as strictly as at a call. `Tests.lean` has it.
+FITTING = [
+    ("a trait's private function is called", "if fd.kind = .priv then .differs else", "", "def World.fit"),
+    ("a trait's parameters are compared the wrong way round", "Shape.takesAll params asked", "Shape.takesAll asked params", "def World.fit"),
+    ("a trait's list may be longer than the function takes", "decide (n ≤ m) && a.takes b", "a.takes b", "def Shape.takes "),
+    ("a result may be a longer list than the trait says", "decide (vs.length ≤ n) && t.holdsAll vs", "t.holdsAll vs", "def Shape.holds "),
+    ("a contract isn't a trait's result", "| .trait _, .principal (.contract ..) => true\n", "", "def Shape.holds "),
+]
+SIGNATURES = [
+    ("secp256k1-verify takes the upper half", "decide (s ≤ k1.n / 2) && ", "", "def k1Verify"),
+    ("the recovery id's second bit is ignored", "if id < 2 then r else r + c.n", "r", "def recover"),
+    ("a secp256r1 key can't start with 5", "| 5 :: x", "| 7 :: x", "def r1Verify"),
+    ("Ed25519 takes a signature that isn't reduced", "Ed.l ≤ s || ", "", "def edVerify"),
+]
+TRANSACTIONS = [
+    ("numbers may be longer than needed", "if least ≤ ofBytesLE x then", "if true then", "def varInt"),
+    ("the id covers the witnesses", "version ++ core ++ lockTime", "tx", "def transaction"),
+    ("a long script is returned", "if 1024 < script.length", "if 1025 < script.length", "def txOutput"),
+    ("any node may be its own sibling", "if copy != decide (sibling = node) || copy && (row % 2 == 0 || index != row - 1) then false else", "", "def climb"),
+]
+READING = [
+    ("a contract's name may be longer", "cs.length ≤ 40", "cs.length ≤ 41", ""),
+    ("a field's name has to be shorter", "cs.length ≤ 128", "cs.length ≤ 127", ""),
+    ("a field that is dropped may be nested deeper", "match t.read 32 bs", "match t.read 33 bs", ""),
+    ("a field that is dropped may be an empty tuple", "if n = 0 ∨ (fs.map (·.1)).eraseDups.length ≠ n", "if (fs.map (·.1)).eraseDups.length ≠ n", ""),
+    ("a missing field goes unnoticed", "if fs.length ≠ names.length ∨ names.any fun n => (lookup fs n).isNone then none", "", ""),
+    ("a longer text is accepted", "if s.length ≤ max then some ⟨.ascii s", "if true then some ⟨.ascii s", ""),
+    ("bytes left over are ignored", "if r.rest = [] then some r else none", "some r", "def Shape.decode"),
+    ("an address loses its leading zeros", "(body.takeWhile (· = 0)).map (fun _ => '0') ++ ", "", "def addressText"),
+]
+
+PARSER = [
+    ("comments don't count in the order", "before ++ .atom (String.ofList t) :: mid ++ late ++ v :: xs", ".atom (String.ofList t) :: v :: xs", ""),
+    ("a trait first in a list is missed in the order", "else refers (.atom f) ++ args", "else f :: args", ""),
+    ("a constant that depends on the state is read when it is used", "| _, _ => if g.late.contains n then return .op (.varGet (lateName n)) []", "| _, _ => if g.late.contains n then return .op (if n == \"START\" then .burnHeight else .varGet (lateName n)) []", ""),
+    ("the signature runs before the message is looked at", "(.op (.pure (.sized 32)) [← expr g m]) (.op (.pure .k1Recover)", "(← expr g m) (.op (.pure .k1Recover)", ""),
+    ("the rest of an allowance runs before its contract is looked at", "return .op (.pure .aContract) [e]", "return e", ""),
+    ("capital hex digits read one too low", "c.toNat - 55", "c.toNat - 56", ""),
+    ("tabs in strings are dropped", "readStr ('\\t' :: acc) cs", "readStr acc cs", ""),
+    ("the last definition is lost", "return (line, x) :: (← readLines", "if (skip cs).isEmpty then return [] else return (line, x) :: (← readLines", ""),
+    ("an old as-contract is ignored", "return .asSelf (← body g es)", "body g es", ""),
+    ("xor reads as or", '("xor", .bitXor)', '("xor", .bitOr)', ""),
+    ("a contract is deployed in the order of its source", "((order (read.map (·.2))).filterMap (xs[·]?))", "xs", ""),
+    ("names of later versions are always taken", "decide (a ≤ g.version ∧ g.version ≤ b)", "true", "def Env.has"),
+    ("a reserved name can be bound", "if g.reserved n then return refused else expr", "if false then return refused else expr", ""),
+    ("extra arguments are dropped", "unless rest.length = k do", "unless true do", ""),
+    ("from Clarity 5 on secp256r1-verify still hashes again", "decide (g.version ≤ 4)", "true", ""),
+    ("any token name is allowed", "unless isTokenName t do throw", "unless true do throw", "def checkToken"),
+    ("fold gives a built-in its arguments the other way round", "(ps.map .atom)⟩)", "(ps.reverse.map .atom)⟩)", "def natives"),
+]
+
+CHECKER = [
+    ("a contract passed on keeps the first trait", "modify fun g => { g with traits := (key, n) :: g.traits }", "modify fun g => { g with traits := (key, (g.traits.head?.map (·.2)).getD n) :: g.traits }", ""),
+    ("a long name is read at deployment as it is now", "readOtherwise t || es.any", "es.any", ""),
+    ("a parameter keeps extra fields", "do Ty.merge t a)", "do Ty.join t a)", ""),
+    ("a token's identifier isn't compared with its type", "  | .nftMint n, _ |", "  | .nftMint n, _ => return .resp .bool .uint\n  |", ""),
+    # what `op` does with its arguments and, say, `mapSet` with its key are two layers of the same check, so this drops both
+    ("built-ins keep extra fields", "if t.isMixed then throw", "if t.isMixed && a != .never && b != .never && !(match a, b with | .tuple _, .mixed _ => true | _, _ => false) then throw", "def merge"),
+    ("tuples with different fields come together", "if t.isMixed then throw", "if false then throw", "def merge"),
+    ("contracts passed as traits are compared", "if ts.any Ty.hasTrait then throw", "if false then throw", ""),
+    ("map over several lists while deploying", "if hasChanged w c [] e then throw", "if hasChanged w c [] e && false then throw", ""),
+]
+
+
+def planted(folder, file, old, new, anchor):
+    text = (folder / file).read_text()
+    at = text.index(old, text.index(anchor))
+    return text[:at] + new + text[at + len(old):]
+
+
+def missing(folder, file, old, new, anchor):
+    try:
+        return not planted(folder, file, old, new, anchor)
+    except ValueError:
+        return True
+
+
+def run(kind, name, file, old, new, anchor, folder, target):
+    """Plant one bug. `folder` is the Lean project to build, and `target` its library of proofs."""
+    with tempfile.TemporaryDirectory(prefix="mutant-") as tmp:
+        repo = pathlib.Path(tmp) / "repo"
+        subprocess.run(["cp", "-Rc" if sys.platform == "darwin" else "-R", str(ROOT), str(repo)], check=True)
+        (repo / folder / file).write_text(planted(repo / folder, file, old, new, anchor))
+        if kind == "proof":
+            cmd = f"lake build {target}"
+        else:
+            cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
+        r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
+                           env={**os.environ, "LEAN_DIR": folder})
+        out = r.stdout + r.stderr
+        if kind == "proof":
+            where = sorted({l.split("Building ")[1].split()[0] for l in out.splitlines() if l.startswith("✖")})
+            # A broken build is not a caught bug: a proof file must be what failed, or everything must pass.
+            planted_ok = f"{target}.Contracts" not in where and bool(where) == (r.returncode != 0)
+        else:
+            where = [l for l in out.splitlines() if "mismatches" in l and " 0 mismatches" not in l][:1]
+            # A broken build or a crash is not a caught bug either: a comparison must have found a difference, or a broken
+            # parser must have refused a contract.
+            planted_ok = bool(where) or file == PARSE and "can't replay" in out
+        return name, r.returncode != 0, planted_ok, ", ".join(where) or out.strip()[-200:]
+
+
+def main(proofs, replays=(), folder=".", target="Examples"):
+    """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
+    jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
+    work = [("proof", *m) for m in proofs] + [("replay", n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    only = sys.argv[2:] or [""]
+    work = [w for w in work if any(part in w[1] for part in only)]
+    if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:
+        sys.exit("the text to change is no longer there for: " + "; ".join(gone))
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(lambda w: run(*w, folder, target), work))
+    bad = 0
+    for (kind, *_), (name, failed, planted_ok, detail) in zip(work, results):
+        want = not name.startswith("control")
+        good = failed == want and planted_ok
+        bad += not good
+        print(f"{'ok ' if good else 'BAD'} {kind:6} {'caught' if failed else 'passed'}  {name}  [{detail}]")
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main(CONTRACT + CONTROLS, ((EVAL, MODEL), (BUILTINS, BUILTIN), (PARSE, PARSER), (CHECK, CHECKER),
+                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING)))

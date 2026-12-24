@@ -1,0 +1,220 @@
+import Clarity
+
+/-!
+# What the loader refuses, and what the checks must not prove
+
+Each contract below is one that the model would run differently from the VM, or that the VM doesn't accept. The recorded calls
+in `harness/` can't cover these, because there is nothing to replay. `harness/refused.mjs` checks what the VM does with them.
+-/
+namespace Tests
+open Clarity
+
+def load (src : String) (version : Nat := 4) : Except String Contract := Parse.contract (.contract 5 "t") version src
+
+/-- Refused, with a message that has `why` in it. -/
+def refused (src why : String) (version : Nat := 4) : Bool := match load src version with
+  | .error e => e.contains why
+  | .ok _ => false
+
+/-- What `f` returns when a user calls it on a chain with this contract alone. -/
+def run (src : String) (args : List Value := []) (version : Nat := 4) : Option Value := do
+  let c ← (load src version).toOption
+  match deploy [c] 20 c { Parse.emptyState with height := 99, tenureHeight := 7 } with
+  | .ok _ s => (transact [c] 20 (.standard 9) c.id "f" args s).result s |>.1
+  | _ => none
+
+/-! ## Not modelled -/
+
+#guard refused "(define-fungible-token t 5)" "bad maximum supply"
+#guard refused "(define-constant K burn-block-height)\n(define-fungible-token t K)" "line 2: t: a maximum supply that depends on the state"
+-- a dropped field with a list of unlike items: the VM may refuse all of it, so the model has no answer
+#guard run "(define-public (f) (ok (from-consensus-buff? {a: bool} 0x0c0000000201610301620b0000000203030b0000000203)))" = some (.ok .none)
+#guard run "(define-public (f) (ok (from-consensus-buff? {a: bool} 0x0c0000000201610301620b000000020303)))" = some (.ok (.some (.tuple [("a", .bool true)])))
+#guard run "(define-public (f) (ok (from-consensus-buff? {a: bool} 0x0c0000000201610301620b000000020309)))" = none
+-- constants that depend on the state are set at deployment
+#guard run "(define-data-var v uint u5) (define-constant C (+ (var-get v) (g))) (define-private (g) u2) (define-constant D (+ C u1)) (define-public (f) (begin (var-set v u9) (ok D)))" = some (.ok (.uint 8))
+#guard refused "(define-constant C (at-block 0x00 u1))" "at deployment"
+#guard refused "(define-constant C (begin (var-get v) (list {a: u1} {a: u1, b: u2}))) (define-data-var v uint u5)" "different fields"
+#guard refused "(define-constant A B) (define-constant B A)" "not defined"
+#guard refused "(define-public (f) (ok u1))" "isn't modelled" 8
+-- names of later versions
+#guard refused "(define-public (f) (ok (ed25519-verify 0x 0x 0x)))" "not in Clarity" 5
+#guard refused "(define-public (f) (ok (get-block-info? time u1)))" "not in Clarity" 3
+#guard refused "(define-public (f) (ok (get-block-info? block-reward u1)))" "unknown property" 1
+
+/-! ## Where an error is -/
+
+#guard refused "(define-public (f) (ok u1))\n\n;; a comment\n(define-public (g)\n  (ok (foo u1)))" "line 4: g: "
+#guard refused "(define-public (f) (ok u1))\n(define-public (g)" "line 2: unclosed list"
+#guard refused "\n(define-public (f) (ok (append (list {a: u1}) {a: u1, b: u2})))" "line 2: f: "
+
+/-! ## Tuples with different fields, some of which the VM drops -/
+
+#guard refused "(define-public (f) (ok (append (list {a: u1}) {a: u1, b: u2})))" "different fields"
+#guard refused "(define-constant F (is-eq (append (list {a: u1}) {a: u1, b: u2}) (list {a: u1} {a: u1})))" "different fields"
+#guard refused "(define-data-var v {a: uint} {a: u0}) (define-public (f) (ok (var-set v (if false {a: u1} {a: u1, b: u2}))))" "different fields"
+#guard refused "(define-private (g (x uint)) (if (is-eq x u1) {a: x, b: x} {b: x})) (define-public (f) (ok (g u1)))" "different fields"
+#guard refused "(define-private (g (x uint)) (begin (unwrap! (some u1) {a: x}) {b: x})) (define-public (f) (ok (g u1)))" "different fields"
+#guard refused "(define-map m uint {a: uint}) (define-public (f) (ok (default-to {a: u1, b: u2} (map-get? m u1))))" "different fields"
+#guard refused "(define-private (g (x uint) (acc {a: uint})) {a: x, b: x}) (define-public (f) (ok (fold g (list u1) {a: u0})))" "different fields"
+-- reading a field that both have is fine
+#guard run "(define-public (f) (ok (get a (if true {a: u1, b: u2} {a: u3}))))" = some (.ok (.uint 1))
+#guard run "(define-map m uint {a: uint, b: uint}) (define-public (f) (ok (get a (default-to {a: u1} (map-get? m u1)))))" = some (.ok (.uint 1))
+#guard run "(define-private (g) (if false {a: u1} {a: u1, b: u2})) (define-public (f) (ok (get a (g))))" = some (.ok (.uint 1))
+#guard run "(define-public (f) (ok (get c (merge (if false {a: u1} {a: u1, b: u2}) {c: u3}))))" = some (.ok (.uint 3))
+#guard refused "(define-public (f) (ok (merge {c: u3} (if false {a: u1} {a: u1, b: u2}))))" "different fields"
+#guard refused "(define-data-var v {a: uint} (if false {a: u1} {a: u1, b: u2}))" "different fields"
+-- the order of fields doesn't matter
+#guard run "(define-public (f) (ok (list {a: u1, b: u2} {b: u4, a: u3})))" =
+  some (.ok (.list [.tuple [("a", .uint 1), ("b", .uint 2)], .tuple [("a", .uint 3), ("b", .uint 4)]]))
+
+/-! ## Traits -/
+
+#guard refused "(define-trait a ((p () (response uint uint)))) (define-trait b ((p () (response uint uint))))
+  (define-public (f (x <a>) (y <b>)) (ok (is-eq x y)))" "contract-of"
+#guard refused "(define-trait a ((p () (response uint uint)))) (define-public (f (x <a>)) (ok (index-of? (list x) x)))" "contract-of"
+#guard refused "(define-trait a ((p () (response uint uint)))) (define-public (f (x <a>)) (contract-call? x p)) (define-constant x .y)" "is taken"
+#guard (load "(define-trait a ((p () (response uint uint)))) (define-public (f (x <a>)) (ok (is-eq (contract-of x) .y)))").toOption.isSome
+
+def T := "(define-trait t ((g () (response uint uint)))) (define-public (f (x <t>)) (contract-call? x g)) (define-public (g) (f .other))"
+#guard (load T).toOption.isSome
+/-- Load two contracts, the first with its name, and check both in their world. -/
+def pair (a b : String) (name : String) : Except String Unit := do
+  let a ← Parse.contract (.contract 5 name) 4 a
+  let b ← load b
+  a.check [a, b]; b.check [a, b]
+-- a function of the same name in a contract without the trait doesn't matter
+#guard (pair "(define-public (go (p {to: principal})) (ok true))"
+  "(define-trait tr ((go ({amount: uint}) (response bool uint)))) (define-public (run (t <tr>)) (contract-call? t go {amount: u1}))" "other").toOption.isSome
+-- the trait's own types count
+#guard match (pair "(define-trait tr ((go ({a: uint}) (response bool uint))))"
+  "(use-trait tr .def.tr) (define-public (run (t <tr>)) (contract-call? t go (if false {a: u1} {a: u1, b: u2})))" "def") with
+  | .error e => e.contains "different fields" | .ok _ => false
+#guard refused "(define-trait tr ((go () (response {a: uint} uint)))) (define-public (run (t <tr>)) (ok (append (list (try! (contract-call? t go))) {a: u1, b: u2})))" "different fields"
+-- `<q>` in what another contract returns is that contract's trait, not one of the same name here
+def returned := do
+  let m ← Parse.contract (.contract 5 "m") 4 "(define-trait q ((g () (response uint uint)))) (define-public (f (x <q>)) (ok x))"
+  let c ← load "(define-trait q ((g () (response bool uint))))"
+  (← (Check.expr [m, c] c [("x", .trait (some (c.id, "q")))] (.callContract m.id "f" [.var "x"])).run {}).1 |> pure
+#guard match returned with | .ok t => t == .resp (.trait (some (.contract 5 "m", "q"))) .never | .error _ => false
+-- a cycle through a trait that is defined elsewhere
+-- a contract can't call itself through a trait, so its own functions don't matter here
+#guard run "(use-trait t .def.t) (define-public (f (x <t>)) (contract-call? x g)) (define-public (g) (f .other))" [.principal (.contract 5 "t")] = none
+#guard (load "(use-trait t .def.t) (define-public (g (id uint) (to principal)) (ok true)) (define-public (f (x <t>)) (contract-call? x g tx-sender u1))").isOk
+
+-- whether a contract fits a trait: `.def.t` has it, and `f` calls the contract it is given
+def through (callee : String) (withDef : Bool := true) : Option Value := do
+  let d ← (Parse.contract (.contract 5 "def") 4 "(define-trait t ((g ((buff 4)) (response (list 2 (buff 4)) uint))))").toOption
+  let a ← (Parse.contract (.contract 5 "a") 4 callee).toOption
+  let c ← (load "(use-trait t .def.t) (define-public (f (x <t>)) (begin (try! (contract-call? x g 0x01)) (ok u1)))").toOption
+  (transact ([c, a] ++ if withDef then [d] else []) 20 (.standard 9) c.id "f" [.principal a.id] Parse.emptyState).result Parse.emptyState |>.1
+#guard through "(define-public (g (b (buff 9))) (ok (list b)))" = some (.ok (.uint 1))
+#guard through "(define-public (g (b (buff 9))) (ok (list b)))" false = none
+#guard through "(define-public (g (b (buff 3))) (ok (list b)))" = none
+#guard through "(define-public (g (b (buff 9))) (ok (list b b b)))" = none
+#guard through "(define-public (g (b (buff 9))) (ok (list 0x0102030405)))" = none
+#guard through "(define-public (g (b (buff 9))) (ok b))" = none
+#guard through "(define-private (g (b (buff 9))) (ok (list b)))" = none
+-- `impl-trait` was checked when the contract was deployed, so nothing is checked again
+#guard through "(impl-trait .def.t) (define-public (g (b (buff 4))) (ok (list b)))" false = some (.ok (.uint 1))
+-- functions of the same name in two contracts keep their traits apart
+#guard (pair "(define-trait u ((g () (response uint uint)))) (define-private (go (x <u>)) (contract-call? x g)) (define-public (h (x <u>)) (go x))"
+  "(define-trait t ((g () (response uint uint)))) (use-trait u .m.u) (define-private (go (x <t>)) (contract-call? x g)) (define-public (f (x <t>) (y <u>)) (begin (try! (contract-call? .m h y)) (go x)))" "m").isOk
+
+check_axioms Clarity.callN_keeps
+check_axioms Clarity.Balanced.transact
+check_axioms Clarity.Balanced.deploy
+
+/-! ## Names -/
+
+#guard run "(define-public (f) (let ((true false)) (ok true)))" = none
+#guard run "(define-public (f) (ok (let ((tx-sender u1)) tx-sender)))" = none
+#guard run "(define-public (f) (ok (let ((sha256 u1)) sha256)))" = none
+-- the VM aborts only if it takes that branch
+#guard run "(define-public (f (v (optional uint))) (ok (match v tx-sender (some tx-sender) none)))" [.some (.uint 1)] = none
+#guard run "(define-public (f (v (optional uint))) (ok (match v tx-sender (some tx-sender) none)))" [.none] = some (.ok .none)
+#guard refused "(define-public (f (x uint) (x uint)) (ok x))" "is taken"
+#guard refused "(define-public (f (x uint)) (let ((x u2)) (ok x)))" "is taken"
+#guard refused "(define-public (f) (let ((g u5)) (ok g))) (define-private (g) u1)" "is taken"
+#guard refused "(define-constant X u1) (define-constant X u2)" "defined twice"
+#guard refused "(define-private (len (x uint)) x)" "reserved"
+#guard refused "(define-constant block-height u7)" "reserved" 3
+#guard refused "(define-data-var n uint u0) (define-public (f) (ok (var-set n u1 (asserts! false (ok true)))))" "expected 2 arguments"
+#guard refused "(define-public (f) (ok (var-set n u1)))" "not defined"
+#guard refused "(define-public (f) (as-contract? ((with-ft current-contract \"bad name\" u1)) true))" "can't be a token's name"
+#guard refused "(define-public (f) (as-contract? ((with-ft current-contract \"\" u1)) true))" "can't be a token's name"
+-- one that isn't written out is looked at when it is used
+#guard run "(define-public (f (n (string-ascii 9))) (as-contract? ((with-ft current-contract n u1)) true))" [.ascii "a-b"] = some (.ok (.bool true))
+#guard run "(define-public (f (n (string-ascii 9))) (as-contract? ((with-ft current-contract n u1)) true))" [.ascii "a b"] = none
+#guard refused "(define-constant N \"a b\") (define-public (f) (as-contract? ((with-ft current-contract N u1)) true))" "can't be a token's name"
+
+-- a name that came with a later version is the contract's own
+#guard run "(define-constant stacks-block-height u7) (define-public (f) (ok stacks-block-height))" [] 2 = some (.ok (.uint 7))
+#guard run "(define-constant current-contract u7) (define-public (f) (ok current-contract))" [] 3 = some (.ok (.uint 7))
+#guard run "(define-constant chain-id u7) (define-public (f) (ok chain-id))" [] 1 = some (.ok (.uint 7))
+#guard run "(define-private (slice? (x uint)) (+ x u1)) (define-public (f) (ok (slice? u1)))" [] 1 = some (.ok (.uint 2))
+#guard run "(define-public (f) (ok stacks-block-height))" [] 3 = some (.ok (.uint 99))
+#guard refused "(define-public (f) (ok stacks-block-height))" "unknown name" 2
+#guard refused "(define-public (f) (ok (as-contract tx-sender)))" "not in Clarity 4"
+#guard refused "(define-public (f) (ok (slice? \"abc\" u0 u1)))" "not in Clarity 1" 1
+
+/-! ## Deployment -/
+
+#guard refused "(define-data-var n uint (len (map + (list) (list u9))))" "at deployment, map over"
+#guard refused "(define-private (g) (len (map + (list u1) (list u9)))) (define-data-var n uint (g))" "at deployment, map over"
+#guard refused "(define-data-var n uint (at-block 0x00 u1))" "at deployment"
+#guard refused "(define-constant P (from-consensus-buff? (list 2 principal) 0x00))" "at deployment"
+#guard (load "(define-constant P (from-consensus-buff? (list 2 bool) 0x00))").isOk
+#guard refused "(define-constant L (map + (list u1) (list u9)))" "at deployment, map over"
+/-- The VM sets `y` before the call to `var-set`, since `peek` refers to it. -/
+def order := "(define-data-var x uint u0) (define-read-only (peek) (var-get y)) (var-set x u2) (define-data-var y uint (var-get x))
+  (define-public (f) (ok (peek)))"
+#guard run order = some (.ok (.uint 0))
+
+/-! ## Other values -/
+
+#guard run "(define-public (f) (ok u\"\\u{1f600}\"))" = some (.ok (.utf8 "😀"))
+#guard run "(define-public (f) (ok (tuple (map u1))))" = some (.ok (.tuple [("map", .uint 1)]))
+#guard refused "(define-public (f) (ok \"\\u{41}\"))" "string escape"
+#guard Parse.contractId "SP1000000000000000000002Q6VF78QQQQQQQQQQQQ.x" |>.toOption |>.isNone
+def stuck (src : String) : Bool := match load src with
+  | .ok c => match transact [c] 20 (.standard 9) c.id "f" [] Parse.emptyState with | .stuck _ => true | _ => false
+  | .error _ => false
+-- only the list's declared type says if the item fits
+#guard stuck "(define-public (f) (ok (replace-at? (list 0x01) u0 0x0203)))"
+#guard stuck "(define-private (never (b (buff 1))) false) (define-public (f) (ok (replace-at? (filter never (list 0x01)) u0 0x0203)))"
+#guard run "(define-private (never (n uint)) false) (define-public (f) (ok (replace-at? (filter never (list u1)) u0 u7)))" = some (.ok .none)
+#guard run "(define-public (f) (ok (replace-at? (list u1) u0 u7)))" = some (.ok (.some (.list [.uint 7])))
+#guard (load "(define-public (f) (ok stx-liquid-supply))").toOption.isSome
+/-- A long exponent ends at once. -/
+def pow := "(define-public (f (a uint) (b uint)) (ok (pow a b)))"
+#guard run pow [.uint 2, .uint 4000000000] = none
+#guard run pow [.uint 2, .uint 127] = some (.ok (.uint (2 ^ 127)))
+
+/-! ## What the source checks must not accept
+
+`run` calls a contract that its caller chose. That contract can call back, so nothing follows about what `run` changes. -/
+
+def caller := "(define-trait poker ((poke () (response uint uint)))) (define-data-var n uint u0)
+  (define-public (bump) (begin (var-set n (+ (var-get n) u1)) (ok (var-get n))))
+  (define-public (run (x <poker>)) (contract-call? x poke))
+  (define-public (out) (contract-call? .outside poke))"
+def with_ (f : World → Principal → Bool) : Bool := match load caller with
+  | .ok c => f [c] c.id
+  | .error _ => false
+#guard with_ fun w p => !changesOnly w p "run" []
+#guard with_ fun w p => changesOnly w p "run" [] (closedWorld := true)
+#guard with_ fun w p => !changesOnly w p "out" [] (closedWorld := true)
+#guard with_ fun w p => !staysWithin w p "out" { cells := [], trusted := [(.contract 5 "outside", "poke")] }
+#guard with_ fun w p => !changesOnly w p "bump" [] && changesOnly w p "bump" [.var p "n"]
+
+def guarded := "(define-trait poker ((poke () (response uint uint)))) (define-read-only (is-owner (who principal)) (if (is-eq who .boss) (ok true) (err u1)))
+  (define-public (early (x <poker>)) (begin (try! (contract-call? x poke)) (try! (is-owner contract-caller)) (ok u1)))
+  (define-public (open) (ok true)) (define-public (yes) (begin (try! (is-owner contract-caller)) (ok true)))"
+def withGuard (f : World → Principal → Bool) : Bool := match load guarded with
+  | .ok c => f [c] c.id
+  | .error _ => false
+#guard withGuard fun w p => guardedBy w p "yes" (p, "is-owner") && !guardedBy w p "open" (p, "is-owner")
+#guard withGuard fun w p => !guardedBy w p "early" (p, "is-owner") && guardedBy w p "early" (p, "is-owner") true
+
+end Tests

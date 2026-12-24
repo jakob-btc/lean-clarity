@@ -1,0 +1,94 @@
+# The model: coverage, trust and known differences
+
+## What it supports
+
+Every function and keyword of Clarity 1 to 7, as mainnet runs them now (epoch 4.1), except for the differences at the end of this
+page. Where the model has no answer, the parser refuses the contract or the run stops with `stuck`, which no theorem in the `Sat` form
+allows. So a gap can't make such a theorem true by accident.
+
+Load only contracts that the VM accepts, such as deployed ones. The loader isn't a type checker, and doesn't report most mistakes. It
+does refuse contracts that would run differently here. Two cases can surprise, because the VM accepts them: tuples with different
+fields that go into one list, variable or parameter, and `is-eq` on two traits (compare their `contract-of`). If a contract calls
+through a trait from another contract, add that contract to the world too. The model compares the called function with the trait, as the
+VM does, and aborts if its parameters or its result don't fit.
+
+| | |
+| --- | --- |
+| **Numbers** | `uint` and `int`: arithmetic, comparison, bits, shifts, `sqrti`, `log2`, and conversions to and from text and buffers |
+| **Sequences** | lists, buffers and strings; `map` over one or several, `fold` and `filter`, with your own functions or built-in ones; `append`, `concat`, `as-max-len?`, `element-at?`, `index-of?`, `slice?`, `replace-at?` |
+| **Assets** | STX; fungible tokens, with or without a maximum supply; NFTs; `as-contract?` and `restrict-assets?` with their allowances |
+| **Hashes** | `sha256`, `sha512`, `sha512/256`, `hash160`, `keccak256`, and `to-consensus-buff?` |
+| **The rest** | optionals, responses and tuples; `try!`, `asserts!`, `unwrap!`, `match` and the other control flow; data variables and maps; `contract-call?`, also through traits; `print`; block time and heights; calls at the top level of a contract |
+| **Signatures and Bitcoin** | `secp256k1-recover?`, `secp256k1-verify`, `secp256k1-decompress?`, `secp256r1-verify`, `ed25519-verify`, `verify-merkle-proof`, `get-bitcoin-tx-output?` |
+| **Accounts and values** | `principal-of?`, `principal-construct?`, `principal-destruct?`, `stx-account`, `contract-hash?`, `to-ascii?`, `from-consensus-buff?` |
+| **The chain** | block, tenure and Bitcoin block information, `stx-liquid-supply`, `tx-sponsor?` |
+| **Older contracts** | `as-contract`, `block-height`, `element-at`, `index-of`, `get-block-info?` and the `(tuple …)` form; `at-block`, which the VM now always aborts |
+
+What a contract asks about past blocks, contract hashes, stacked STX and the sponsor is part of the state (`State.chain`). A theorem
+about every state holds whatever the chain answers.
+
+A constant that depends on the state, such as `(define-constant START burn-block-height)`, is set at deployment. The state has it as a
+data variable with `#` after its name (`START#`), which no source can name, so nothing else writes it.
+
+Some facts hold for every contract, whatever its code: [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) proves that no transaction
+can make a token's balances add up to more than its supply. So a theorem may assume it (`Balanced`), and doesn't need to assume that a
+transfer fits 128 bits. `callN_keeps` proves the same for any other property that the built-in functions keep.
+
+A call runs with a limit on how deep further calls can nest, its depth. [`Clarity/Depth.lean`](../Clarity/Depth.lean) proves that the
+limit decides only whether there is an answer: one found at some depth is the answer at every greater depth.
+
+## What you have to trust
+
+- **Lean's kernel** and its three standard axioms. `check_axioms` fails the build if a theorem uses anything else.
+- **The model** in [`Clarity/Eval.lean`](../Clarity/Eval.lean). That it equals the VM is tested, not proved. Random calls are
+  recorded on the official VM and replayed in Lean. The result, the kind of abort, print events, transfers and burns, data
+  variables, STX, token balances and supplies (as the sum of balances) must match after every step, and so must the map entries
+  and NFT owners that a recording script lists. The calls go to contracts written to reach every outcome of every built-in, and to
+  contracts generated at random.
+- **The parser** in [`Clarity/Parse.lean`](../Clarity/Parse.lean). How it reads each contract is compared with the official
+  parser's syntax tree. How that becomes the model's own language is tested only by the calls above.
+- **Hashes and signatures** are computed as the VM does, and tested. Nothing is proved about how hard they are to forge: a theorem that
+  needs that has to assume it.
+- **Your statements.** A proof shows that a contract meets its statement, not that the statement is what you meant.
+
+## Known differences from the VM
+
+*The model goes on where the VM aborts. A proof about every run still holds, but the model can show a success that the VM refuses:*
+
+- A function that runs again while it is still running, through another contract. (A direct call to itself through a trait does abort.)
+- Cost and call-stack limits. The model only has a call depth.
+- `contract-of` a contract that doesn't exist.
+- A call through a trait that returns a contract, if one side says that it is of a trait and the other that it's of another one or a
+  plain principal.
+- A Clarity 1 contract that is given a contract by a newer one. The VM still checks it against the newer contract's trait, which can ask
+  for more.
+- Arguments of the wrong type when a transaction starts.
+- Storing a value longer than the variable's declared type, which a `fold` over an empty list can return.
+- A call at deployment to a contract that a constant names, which the VM allows only later.
+- STX movements that add up to more than 128 bits, which is more than all STX many times over.
+
+*The model has no answer (`stuck`), or refuses the contract:*
+
+- `replace-at?` on a list, with an item that isn't like any in the list. The VM decides by the list's declared type.
+- Values of `define-fungible-token`'s maximum supply that depend on the state.
+- A call through a trait if the world lacks the contract that defines the trait, unless the contract called has `impl-trait` for it.
+- One variable name that stands for several traits in the same function, or for a trait that only another contract's result tells.
+- `default-to` where the default has other fields than the value.
+- `map` over several sequences, `at-block`, and `from-consensus-buff?` for principals and tuples while a contract is deployed. They worked otherwise in earlier epochs.
+- `from-consensus-buff?` for a tuple with a field that the type doesn't have, if that field holds a list of unlike items or over
+  100,000 bytes. The VM drops the field, but may refuse it first.
+
+*Other differences:*
+
+- Each contract's own address says which network it is on, and `is-in-regtest` is false. Only the testnet side of `is-in-mainnet`
+  and `chain-id` was compared, since the simulator has no other.
+- The simulator's tenure and burn heights rise together, so a mix-up of the two would go unnoticed.
+- **More than 2^128 units of a token moved in one transaction.** The VM adds up movements per public call and per `as-contract?`, and
+  drops those of a call that fails. The model adds up the whole transaction, and doesn't check when an `as-contract?` ends. So one can
+  abort where the other succeeds, and a theorem that such a call never succeeds could be false. This takes single amounts near 2^127.
+- In epoch 3.3, a deployment that both sends and burns STX under an allowance fails. The model follows later epochs.
+- Stacking itself isn't modelled. An STX balance is what the account can spend; what it has locked is given by the state, and doesn't change.
+- `get-block-info?` counts tenures on mainnet, and only the testnet side was compared. The simulator can't say what a block's miner
+  spent, except for the first block, and has no sponsored transactions.
+- Fees and post-conditions of a transaction aren't modelled.
+- A later network upgrade may change how deployed contracts run. The comparison has to be rerun for each one.

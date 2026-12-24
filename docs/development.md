@@ -1,0 +1,59 @@
+# Development
+
+## Checks
+
+The proofs need Docker and Python 3. The first run downloads Lean (about 660 MB), and the three sBTC contracts that the hBTC proofs
+use, and checks their SHA-256.
+
+```bash
+scripts/check.sh
+```
+
+This builds the library, the examples and the hBTC proofs. `scripts/lean.sh lake build` leaves out hBTC.
+
+The comparison with the official VM also needs the Clarinet SDK, which `harness/package-lock.json` pins; 4.3.0 supports epoch 4.1,
+which mainnet runs now. It fails on any difference, and if the calls miss a branch of an example or an outcome of a supported
+built-in that [`harness/unreached.json`](../harness/unreached.json) doesn't explain.
+
+```bash
+npm ci --ignore-scripts --prefix harness
+scripts/compare.sh
+```
+
+With the traces of `compare.sh` recorded, this plants bugs in copies of the examples, the model, the parser and the loader's checks, and checks
+that each is caught:
+
+```bash
+scripts/mutants.py
+```
+
+It also takes the number of parallel jobs, and parts of the names of the bugs to plant.
+
+CI runs `check.sh` and the comparisons on every pull request, for the library and for hBTC. It doesn't run the planted bugs.
+
+Random contracts, for a first seed, a number of seeds and the programs for each. It fails on any difference, and a seed always makes
+the same contracts. More than about 40 programs for one seed can hang the simulator.
+
+```bash
+scripts/fuzz.sh 1 8 25
+```
+
+Real contracts from mainnet, listed in `harness/corpus.json`. This downloads them, then compares how they are read with the official
+parser, loads them, and counts what goes wrong. It is a report: it doesn't fail on a difference.
+
+```bash
+node harness/corpus.mjs fetch
+scripts/corpus.sh
+```
+
+## Layout
+
+| Path | Contents |
+| --- | --- |
+| `Clarity/` | The library: syntax, parser, interpreter, contract loader and tactics |
+| `cli/` | The command `clarity` |
+| `Examples/` | Small contracts and their proofs |
+| `hbtc/` | The hBTC proofs, as a project that uses the library |
+| `Tests.lean` | What the loader and the source checks must refuse |
+| `harness/` | Recording calls on the official VM, and replaying them in Lean |
+| `scripts/` | The commands above, and the pinned Lean image |

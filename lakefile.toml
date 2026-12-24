@@ -1,0 +1,36 @@
+name = "lean-clarity"
+version = "0.2.0"
+description = "Prove things about Clarity smart contracts in Lean 4"
+license = "Apache-2.0"
+licenseFiles = ["LICENSE", "NOTICE"]
+defaultTargets = ["Clarity", "Tests", "Examples", "replay", "clarity"]
+
+[[lean_lib]]
+name = "Clarity"
+
+[[input_dir]]
+name = "contracts"
+path = "Examples"
+text = true
+filter.extension = ["clar"]
+
+[[lean_lib]]
+name = "Examples"
+needs = ["contracts"]
+
+[[lean_lib]]
+name = "Tests"
+
+[[lean_lib]]
+name = "Coverage"
+srcDir = "harness"
+
+[[lean_exe]]
+name = "replay"
+root = "Replay"
+srcDir = "harness"
+
+[[lean_exe]]
+name = "clarity"
+root = "Main"
+srcDir = "cli"

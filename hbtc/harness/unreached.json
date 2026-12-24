@@ -1,0 +1,7 @@
+{
+  "controller-hbtc-v1.settle-pending try! (state-hbtc-v1 update-state (mkList \u2026 \u2026 \u2026) \u2026 \u2026): err": "Settling leaves the share price alone, so update-state's price check passes, and a controller without its role fails earlier.",
+  "vault-hbtc-v1-2.redeem-internal try! (sbtc-token transfer assets-net (currentContract) user \u2026): err": "Expected to be impossible: the vault holds the sBTC of every funded claim (property 6, `covered_always`).",
+  "vault-hbtc-v1-2.redeem-internal try! (sbtc-token transfer fee (currentContract) .fee-collector-hbtc-v1 \u2026): err": "Expected to be impossible: the vault holds the sBTC of every funded claim (property 6, `covered_always`).",
+  "sbtc-registry.is-protocol-caller if (isEq (mkSome contract-flag) (map-get? active-protocol-roles contract)): false": "The registry's two maps mirror each other, and only sBTC's governance can change them.",
+  "sbtc-withdrawal.initiate-withdrawal-request try! (sbtc-registry create-withdrawal-request amount max-fee (txSender) recipient (burnHeight)): err": "Its only error is the caller check that protocol-lock has just passed."
+}

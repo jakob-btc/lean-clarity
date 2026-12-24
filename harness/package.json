@@ -1,0 +1,10 @@
+{
+  "name": "lean-clarity-harness",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "What the comparison with the official VM needs",
+  "dependencies": {
+    "@stacks/clarinet-sdk": "4.3.0",
+    "@stacks/transactions": "7.8.0"
+  }
+}
