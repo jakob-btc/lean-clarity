@@ -71,9 +71,9 @@ difference either. The other 143 were left out:
 
 About a third of the calls to public functions succeed. Most others end in an error of the contract's own, so this says less about code
 that is hard to reach. Map entries and NFT owners are compared only through what functions return, and so are the balances of one token
-(sBTC) for 27 contracts, where the simulator shows two contracts' tokens as one. Another 49 calls were left out: 42 use a
-stacking contract that the network has retired, and 7 pass a contract the wrong number of arguments. The contracts run at testnet addresses, since the
-simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
+(sBTC) for 27 contracts, where the simulator shows two contracts' tokens as one. Another 49 calls were left out: 42 use a stacking
+contract that the network has retired, and 7 pass a contract the wrong number of arguments. The contracts run at testnet addresses, since
+the simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
 
 ## Known differences from the VM
 
