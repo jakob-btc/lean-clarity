@@ -8,7 +8,7 @@ import fs from "fs";
 
 export const LIST = "harness/corpus.json";
 const DIR = "harness/corpus";
-const [command, arg] = process.argv.slice(2);
+const [command, arg, other] = process.argv.slice(2);
 const API = "https://api.hiro.so";
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const hash = (src) => crypto.createHash("sha256").update(src).digest("hex");
@@ -202,6 +202,50 @@ function calls(dir) {
   if (total.bad || !total.calls || replays.length !== read(".log").length) process.exit(1);
 }
 
+/** Makes Clarinet projects of the contracts, each with what they use as downloads. */
+function projects(dir, count) {
+  fs.rmSync(dir, { recursive: true, force: true });
+  const list = new Map(JSON.parse(fs.readFileSync(LIST, "utf8")).map((c) => [c.id, c])), ids = [...list.keys()].sort();
+  const source = (id) => fs.readFileSync(file(id), "utf8");
+  for (let i = 0; i < count; i++) {
+    const own = ids.filter((_, k) => k % count === i), all = new Set(own), cache = `${dir}/${i}/.cache/requirements`;
+    for (const id of all) for (const x of named(id, source(id))) if (list.has(x)) all.add(x);
+    fs.mkdirSync(cache, { recursive: true });
+    const version = (id) => list.get(id).version ?? 1;
+    for (const id of all) {
+      fs.writeFileSync(own.includes(id) ? `${dir}/${i}/${id}.clar` : `${cache}/${id}.clar`, source(id));
+      if (!own.includes(id)) fs.writeFileSync(`${cache}/${id}.json`, JSON.stringify({ clarity_version: `Clarity${version(id)}` }));
+    }
+    fs.writeFileSync(`${dir}/${i}/Clarinet.toml`, own.map((id) => `[contracts."${id}"]\npath = "${id}.clar"\nclarity_version = ${version(id)}\n`).join("\n"));
+  }
+}
+
+/** Does any recorded call contradict what `clarity check` says of its function: that it never succeeds, or whose tokens it can move? */
+function answers(dir, real) {
+  // the simulator has the contracts at testnet addresses, which differ in the second letter and in the checksum at the end
+  const key = (id) => id.replace(/^S.(.{28})[^.]*/, "$1"), said = new Map(), total = { functions: 0, calls: 0, paid: 0, unsure: 0, wrong: 0 };
+  for (const d of fs.readdirSync(dir)) for (const c of JSON.parse(fs.readFileSync(`${dir}/${d}/answers.json`, "utf8"))) {
+    said.set(key(c.contract), c.functions ?? {});
+    total.functions += Object.keys(c.functions ?? {}).length;
+  }
+  for (const f of fs.readdirSync(real).filter((f) => f.endsWith(".json"))) for (const p of JSON.parse(fs.readFileSync(`${real}/${f}`, "utf8")).programs) {
+    for (const s of p.steps) {
+      const answer = s.kind === "call" && said.get(key(s.contract))?.[s.fn];
+      if (!answer || !s.result.startsWith("(ok")) continue;
+      total.calls++;
+      const payers = new Set([...s.moved, ...s.nftMoved, ...s.stxMoved].map(([who]) => who).filter((who) => who !== s.sender));
+      total.paid += payers.size;
+      const listed = (who) => answer.moves.some((m) => m.includes(" of an address from ") ||
+        (key(who) === key(s.contract) ? m.endsWith(" of the contract") : who.includes(".") && new RegExp(`[ .]${who.split(".")[1]}$`).test(m)));
+      const missing = [...payers].filter((who) => !listed(who));
+      if (missing.length && !answer.complete) total.unsure += missing.length;
+      else if (missing.length || answer.neverSucceeds) { total.wrong++; console.log(`wrong: ${s.contract}.${s.fn} ${missing}`); }
+    }
+  }
+  console.log(`\nclarity check: answers for ${total.functions} functions; ${total.calls} of the calls to them succeed. Someone other than the signer pays ${total.paid} times: ${total.unsure} times the answer is that it can't tell, and ${total.wrong} calls contradict it`);
+  if (total.wrong || !total.paid) process.exit(1);
+}
+
 /** Counts what `replay` printed for the trees. */
 function report(printed) {
   const list = new Map(JSON.parse(fs.readFileSync(LIST, "utf8")).map((c) => [c.id, c]));
@@ -225,5 +269,7 @@ else if (command === "more") await more(arg);
 else if (command === "trees") await trees(arg);
 else if (command === "report") report(arg);
 else if (command === "calls") calls(arg);
-else throw new Error("usage: corpus.mjs sample <seed> | fetch | more <trees> | trees <out> | report <printed by replay> | calls <folder>");
+else if (command === "projects") projects(arg, Number(other));
+else if (command === "answers") answers(arg, other);
+else throw new Error("usage: corpus.mjs sample <seed> | fetch | more <trees> | trees <out> | report <printed by replay> | calls <folder> | projects <folder> <count> | answers <projects> <calls>");
 }

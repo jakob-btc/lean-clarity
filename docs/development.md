@@ -41,6 +41,7 @@ scripts/fuzz.sh 1 8 25
 Real contracts from mainnet, listed in `harness/corpus.json`. This downloads them, then compares how they are read with the official
 parser, loads them, and counts what goes wrong. After that it deploys each with everything it uses, makes random calls on the VM and in
 the model, and fails if any result differs. A number after the command chooses other calls. `JOBS=12` makes it faster on a large machine.
+At the end, it compares what `clarity check` says of the contracts with what those calls did.
 [What it found](model.md#real-contracts).
 
 ```bash

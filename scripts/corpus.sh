@@ -16,3 +16,8 @@ node harness/corpus.mjs report $out.lean
 record "$real" < <(for i in $(seq 0 $((parts - 1))); do echo "$i harness/real.mjs $seed $i $parts"; done)
 scripts/lean.sh bash -c 'ls "$1"/*.json | xargs -P 6 -I{} sh -c ".lake/build/bin/replay {} > {}.txt 2>&1 || true"' _ "$real"
 node harness/corpus.mjs calls "$real"
+# what `clarity check` says, for a project that has downloaded what it uses, against what the calls did
+node harness/corpus.mjs projects harness/out/projects 10
+scripts/lean.sh lake build clarity > /dev/null
+LEAN_CPUS=10 scripts/lean.sh bash -c 'ls "$1" | xargs -P 10 -I{} sh -c ".lake/build/bin/clarity check --json $1/{}/Clarinet.toml > $1/{}/answers.json || true"' _ harness/out/projects
+node harness/corpus.mjs answers harness/out/projects "$real"
