@@ -9,22 +9,10 @@ namespace Hermetica
 open Clarity
 set_option maxRecDepth 20000
 
-/-- `a` of a token moved from `p` to `q`, and nothing else changed. -/
-structure TokenMoved (c : Principal) (t : String) (s : State) (p q : Principal) (a : Nat) (s' : State) : Prop where
-  positive : a ≠ 0
-  distinct : p ≠ q
-  enough : a ≤ s.ft c t p
-  var : s'.var = s.var
-  map : s'.map = s.map
-  supply : s'.supply = s.supply
-  time : s'.time = s.time
-  ft : ∀ c' t' r, s'.ft c' t' r = if c' = c ∧ t' = t ∧ r = q then s.ft c t q + a
-    else if c' = c ∧ t' = t ∧ r = p then s.ft c t p - a else s.ft c' t' r
-
 /-- The transfer check of the blacklist. -/
 theorem check_not_full (d : Nat) (ctx : Ctx) (p q : Principal) (s : State) (h : Typed s) :
     (callN hbtc (d + 3) true ctx blacklist "check-is-not-full-two" [.principal p, .principal q] s).Sat fun v s' =>
-      s' = s ∧ (v = .ok (.bool true) ∨ ∃ e, v = .err e) := by
+      s' = s ∧ (v = .ok (.bool true) ∨ ∃ e, v = .err (.uint e)) := by
   have h1 := h.listed (assetKey p)
   have h2 := h.listed (assetKey q)
   simp only [clar_find, assetKey] at *
@@ -32,21 +20,19 @@ theorem check_not_full (d : Nat) (ctx : Ctx) (p q : Principal) (s : State) (h : 
 
 clar_stop "blacklist-v1.check-is-not-full-two"
 
-theorem TokenMoved.of {c : Principal} {t : String} {s s' : State} {p q : Principal} {a : Nat} (h0 : a ≠ 0) (h1 : p ≠ q)
-    (h2 : a ≤ s.ft c t p) (h3 : s'.var = s.var) (h4 : s'.map = s.map) (h5 : s'.supply = s.supply) (h6 : s'.time = s.time)
-    (h7 : s'.ft = ((s.setFt c t p (s.ft c t p - a)).setFt c t q (s.ft c t q + a)).ft) : TokenMoved c t s p q a s' := by
-  refine ⟨h0, h1, h2, h3, h4, h5, h6, fun c' t' r => ?_⟩
-  rw [h7]; simp only [State.setFt]
-
 /-- What is left once a transfer has happened. -/
 macro "token_moved" : tactic => `(tactic| (
   subst_vars
   refine .inl ⟨rfl, by first | exact .inl rfl | exact .inr rfl | assumption | exact .inl (by assumption) | exact .inr (by assumption), ?_⟩
-  exact .of (by assumption) (by assumption) (by first | assumption | exact Nat.le_of_not_lt (by assumption)) rfl rfl rfl rfl rfl))
+  -- it prints the memo, if there is one, and hBTC then prints what it did
+  first
+    | exact TokenMoved.of (by assumption) (by assumption) (by first | assumption | exact Nat.le_of_not_lt (by assumption))
+    | exact (TokenMoved.of (by assumption) (by assumption) (by first | assumption | exact Nat.le_of_not_lt (by assumption))).log _
+    | exact ((TokenMoved.of (by assumption) (by assumption) (by first | assumption | exact Nat.le_of_not_lt (by assumption))).log _).log _))
 
 theorem hbtc_transfer (d : Nat) (ctx : Ctx) (a : Nat) (p q : Principal) (memo : Option Value) (s : State) (h : Typed s) :
     (callN hbtc (d + 6) true ctx token "transfer" [.uint a, .principal p, .principal q, memo.elim .none .some] s).Sat fun v s' =>
-      (v = .ok (.bool true) ∧ (p = ctx.sender ∨ p = ctx.self) ∧ TokenMoved token "hBTC" s p q a s') ∨ (∃ e, v = .err e) ∧ s' = s := by
+      (v = .ok (.bool true) ∧ (p = ctx.sender ∨ p = ctx.self) ∧ TokenMoved token "hBTC" s p q a s') ∨ (∃ e, v = .err (.uint e)) ∧ s' = s := by
   simp only [clar_find]
   cases memo <;> simp only [Option.elim] <;> clar_run [h] <;> first
     | exact .inr ⟨⟨_, rfl⟩, rfl⟩
@@ -58,7 +44,7 @@ theorem hbtc_transfer (d : Nat) (ctx : Ctx) (a : Nat) (p q : Principal) (memo : 
 theorem sbtc_transfer (d : Nat) (ctx : Ctx) (a : Nat) (p q : Principal) (memo : Option Value) (s : State) :
     (callN hbtc (d + 1) true ctx sbtc "transfer" [.uint a, .principal p, .principal q, memo.elim .none .some] s).Sat fun v s' =>
       (v = .ok (.bool true) ∧ (p = ctx.sender ∨ p = ctx.self) ∧ TokenMoved sbtc "sbtc-token" s p q a s') ∨
-        ((∃ e, v = .err e) ∧ s' = s) ∧ (a = 0 ∨ p = q ∨ s.ft sbtc "sbtc-token" p < a ∨ ¬(p = ctx.sender ∨ p = ctx.self)) := by
+        ((∃ e, v = .err (.uint e)) ∧ s' = s) ∧ (a = 0 ∨ p = q ∨ s.ft sbtc "sbtc-token" p < a ∨ ¬(p = ctx.sender ∨ p = ctx.self)) := by
   simp only [clar_find]
   cases memo <;> simp only [Option.elim] <;> clar_run <;> first
     | token_moved

@@ -11,6 +11,7 @@ import Hermetica.Claims
 import Hermetica.Transactions
 import Hermetica.Access
 import Hermetica.Vault
+import Hermetica.Tokens
 import Hermetica.Outside
 import Hermetica.Redeem
 import Hermetica.Covered

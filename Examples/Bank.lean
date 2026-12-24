@@ -1,18 +1,20 @@
-import Examples.Contracts
+import Examples.Coin
 
 /-!
 # Example: a bank that can always pay
 
-`coin.clar` is a token and `bank.clar` holds it for its users. The last two theorems are the ones to
+`coin.clar` is a token and `bank.clar` holds it for its users. These proofs never run the token's `transfer`: they use `token_correct`,
+which says that it is a correct standard token. The last two theorems are the ones to
 read: whatever users and other contracts call, in any order, the bank keeps enough coins to pay
 everyone, and so a user can withdraw what they put in.
 -/
 namespace Examples
 open Clarity
 
-abbrev coin := Coin.contract.id
 abbrev bank := Bank.contract.id
-attribute [clar_find] coin bank
+attribute [clar_find] bank
+
+clar_stop "coin.transfer"
 
 /-! ## Reading the state -/
 
@@ -53,24 +55,6 @@ structure Solvent (s : State) : Prop where
 
 `clar_run` runs the contract and splits on each condition, leaving one goal for each way it can end. -/
 
-/-- A transfer: `a` coins left `src` for `dst`. No other balance of the token changed, and no variable or map entry. -/
-structure Moved (s : State) (src dst : Principal) (a : Nat) (s' : State) : Prop where
-  apart : src ≠ dst
-  enough : a ≤ coins s src
-  coins : ∀ p, coins s' p = if p = dst then coins s dst + a else if p = src then coins s src - a else coins s p
-  vars : s'.var = s.var
-  maps : s'.map = s.map
-
-/-- `transfer` moves only the coins of the account that signed the transaction, `tx-sender`. -/
-theorem transfer (d : Nat) (ctx : Ctx) (s : State) (a : Nat) (src dst : Principal) :
-    (callN world (d + 3) true ctx coin "transfer" [.uint a, .principal src, .principal dst] s).Sat fun v s' =>
-      v = .ok (.bool true) ∧ ctx.sender = src ∧ Moved s src dst a s' ∨ (∃ e, v = .err e) ∧ s' = s := by
-  simp only [clar_find]
-  clar_run
-  all_goals first
-    | exact .inr ⟨⟨_, rfl⟩, rfl⟩
-    | exact .inl ⟨rfl, ‹_›, ‹_›, Nat.le_of_not_lt ‹_›, fun p => by simp [coins, clar_find, State.move, State.setFt], rfl, rfl⟩
-
 /-- What a deposit or withdrawal does: the coins move, `user`'s entry becomes `n`, everyone else's stays, and the total
 becomes `m`. `bank_changes` says that nothing else changes. -/
 structure Booked (s : State) (user src dst : Principal) (a n m : Nat) (s' : State) : Prop where
@@ -81,14 +65,14 @@ structure Booked (s : State) (user src dst : Principal) (a n m : Nat) (s' : Stat
   others : ∀ p, p ≠ user → owed s' p = owed s p
   total : total s' = m
 
-theorem Booked.of {s t : State} {user src dst : Principal} {a n m : Nat} (hm : Moved s src dst a t) :
+theorem Booked.of {s t : State} {user src dst : Principal} {a n m : Nat} (hm : TokenMoved coin "coin" s src dst a t) :
     Booked s user src dst a n m
       ((t.setMap bank "balances" (key user) (some (.tuple [("amount", .uint n)]))).setVar bank "total" (.uint m)) := by
   have e (p : Principal) : key p = key user ↔ p = user := by simp [key]
   have o (p : Principal) (hp : p ≠ user) : ((t.setMap bank "balances" (key user) (some (.tuple [("amount", .uint n)]))).setVar
       bank "total" (.uint m)).map bank "balances" (key p) = s.map bank "balances" (key p) := by
-    simp [State.setMap, State.setVar, e, hp, hm.maps]
-  refine ⟨hm.apart, hm.enough, hm.coins, ?_, fun p hp => ?_, ?_⟩
+    simp [State.setMap, State.setVar, e, hp, hm.map]
+  refine ⟨hm.distinct, hm.enough, hm.at', ?_, fun p hp => ?_, ?_⟩
   · simp [owed, State.setMap, State.setVar, amountOf]
   · simp only [owed, o p hp]
   · simp [Examples.total, State.setVar]
@@ -104,11 +88,14 @@ theorem deposit (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat) 
   have h1 := read_total h
   have h2 := read_balance h ctx.sender
   simp only [clar_find, key] at h1 h2 ⊢
-  rcases h2 with h2 | h2 <;> clar_run [h1, h2]
-  all_goals first
-    | exact .inr ⟨⟨_, rfl⟩, rfl⟩
-    | (try rw [owed_none h2])
-      exact .inl ⟨rfl, .of ⟨‹_›, Nat.le_of_not_lt ‹_›, fun p => by simp [coins, clar_find, State.move, State.setFt], rfl, rfl⟩⟩
+  rcases h2 with h2 | h2 <;> clar_run [h1, h2] <;> (
+    generalize hx : callN world _ _ _ _ "transfer" _ _ = x
+    rcases token_correct.transferred (memo := none) trivial hx with ⟨t, rfl, -, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩ <;> clear hx
+    · clar_run [h1, h2, m.var, m.map]
+      try rw [owed_none h2]
+      exact .inl ⟨rfl, .of m⟩
+    · clar_step; exact .inr ⟨⟨_, rfl⟩, rfl⟩
+    · clar_step)
 
 /-- `withdraw` pays the sender from the bank, at most what the sender's entry holds. -/
 theorem withdraw (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat) :
@@ -122,8 +109,16 @@ theorem withdraw (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat)
   rcases h2 with h2 | h2 <;> clar_run [h1, h2]
   all_goals first
     | exact .inr ⟨⟨_, rfl⟩, rfl⟩
-    | (have := owed_none h2; omega)
-    | exact .inl ⟨rfl, ‹_›, .of ⟨‹_›, Nat.le_of_not_lt ‹_›, fun p => by simp [coins, clar_find, clar], rfl, rfl⟩⟩
+    | (generalize hx : callN world _ _ _ _ "transfer" _ _ = x
+       rcases token_correct.transferred (memo := none) (s := s.clearMoved) trivial hx with
+         ⟨t, rfl, -, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩ <;> clear hx
+       · clar_run [h1, h2, m.var, m.map]
+         all_goals first
+           | exact .inr ⟨⟨_, rfl⟩, rfl⟩
+           | (have := owed_none h2; have := m.positive; omega)
+           | exact .inl ⟨rfl, ‹_›, .of m.inScope⟩
+       · clar_step; exact .inr ⟨⟨_, rfl⟩, rfl⟩
+       · clar_step)
 
 /-- The bank writes only its total, its balances and the coins, whatever happens. This checks the source without
 running it, and includes what the bank calls. -/
@@ -147,7 +142,7 @@ def Action.run (d : Nat) (ctx : Ctx) (s : State) (x : Action) : State :=
   match x with
   | .deposit a => send bank "deposit" [.uint a]
   | .withdraw a => send bank "withdraw" [.uint a]
-  | .transfer a src dst => send coin "transfer" [.uint a, .principal src, .principal dst]
+  | .transfer a src dst => send coin "transfer" (transferArgs a src dst none)
   | .mint a to => send coin "mint" [.uint a, .principal to]
 
 theorem mint (d : Nat) (ctx : Ctx) (s : State) (a : Nat) (to : Principal) :
@@ -196,14 +191,12 @@ theorem Solvent.step {s : State} (h : Solvent s) (d : Nat) (ctx : Ctx) (hu : ctx
     · exact r.symm ▸ h
   | transfer a src dst =>
     simp only
-    rcases (transfer (d + 2) ctx s a src dst).result with ⟨_, hs, r⟩ | ⟨_, r⟩
-    · refine h.congr (typed ..) r.vars r.maps ?_
-      have c := r.coins bank
-      have hb : bank ≠ src := fun e => hu (hs.trans e.symm)
-      rw [c, ite_eq_right hb]; split
-      · subst_vars; omega
-      · exact Nat.le_refl _
-    · exact r.symm ▸ h
+    have ht := typed coin "transfer" (transferArgs a src dst none)
+    generalize hx : callN world _ _ _ _ "transfer" _ _ = x at ht ⊢
+    rcases token_correct.transferred trivial hx with ⟨t, rfl, hs, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩
+    · refine h.congr ht m.var m.map (m.kept fun e => hu (Eq.trans hs e.symm))
+    · exact h
+    · exact h
   | mint a to =>
     simp only
     rcases (mint (d + 2) ctx s a to).result with ⟨_, r⟩ | ⟨_, r⟩
@@ -247,8 +240,14 @@ theorem can_withdraw {s : State} (h : Solvent s) (hb : Balanced s) (user : Princ
   have h6 : ¬ a = 0 := by omega
   have h7 : ¬ bank = user := fun e => hu e.symm
   have h8 : ¬ maxUint < a := by omega
-  simp only [coins, clar_find, key] at h1 h2 h4 h7 hc ⊢
-  clar_step [h1, h2, h4, h5, h6, h7, h8, hc, ha, Nat.add_zero, Nat.lt_irrefl]
+  obtain ⟨t, sent, m⟩ := token_delivers 16 ⟨bank, bank, bank⟩ s.clearMoved a bank user none trivial rfl rfl
+    h6 h7 (Nat.le_of_not_lt h4) hc (by simp [clar, h8])
+  simp only [clar_find, key] at h1 h2 ⊢
+  clar_step [h1, h2, ha]
+  generalize hx : callN world _ _ _ _ "transfer" _ _ = x
+  obtain rfl := hx.symm.trans sent
+  clear hx
+  clar_step [h1, h2, ha, h5, m.var, m.map, m.counted, token, Nat.add_zero, Nat.lt_irrefl]
   rfl
 
 end Examples

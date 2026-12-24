@@ -1,4 +1,4 @@
-import Hermetica.Vault
+import Hermetica.Tokens
 
 /-!
 # Nobody else can touch the vault's coins or claims
@@ -52,6 +52,17 @@ macro "move_coins" : tactic => `(tactic| (
     | exact hr.trans (.transfer ho.1 rfl rfl rfl)
     | exact hr.trans (.transfer ho.2 rfl rfl rfl)))
 
+/-- Someone outside `R` can only send coins that aren't `R`'s. -/
+theorem sender_outside {R p src : Principal} {inter : Bool} {ctx : Ctx} (ho : ctx.Outside [R])
+    (h : src = ctx.sender ∨ src = (callee inter ctx p).caller) : R ≠ src := by
+  simp only [Ctx.Outside, List.mem_singleton] at ho
+  rintro rfl
+  rcases h with h | h
+  · exact ho.1 h.symm
+  · unfold callee at h; split at h
+    · exact ho.2.2 h.symm
+    · exact ho.2.1 h.symm
+
 /-- A call from another contract runs like one from inside. -/
 theorem from_inside {P : State → Prop} {p : Principal} {f : String} (h : ∀ fd, hbtc.find p f = some fd → fd.kind ≠ .priv)
     {d : Nat} {args : List Value} {s : State}
@@ -67,24 +78,10 @@ theorem from_inside {P : State → Prop} {p : Principal} {f : String} (h : ∀ f
 
 theorem sbtc_transfer_outside (d : Nat) (inter : Bool) (ctx : Ctx) (args : List Value) (s : State) (ho : ctx.Outside [vault])
     (hi : inter = true ∨ ctx.self = sbtc) : (callN hbtc d inter ctx sbtc "transfer" args s).Leaves (VaultKept s) := by
-  rcases d with _ | d
-  · clar_step
-  refine from_inside (by decide +kernel) (fun u v hu hv => ?_) inter ctx ho hi
-  have ho := And.intro hu hv
-  have hr : VaultKept s s := (VaultKept.tracks (cells := []) (by simp)).refl
-  have h0 := hr
-  simp only [clar_find] at *
-  rcases args with _ | ⟨a, _ | ⟨p, _ | ⟨q, _ | ⟨m, _ | ⟨_, _⟩⟩⟩⟩⟩ <;> try (clar_step; done)
-  clar_step
-  clar_args h
-  obtain ⟨⟨a, rfl⟩, ⟨p, rfl⟩, ⟨q, rfl⟩, -⟩ := h
-  clar_step
-  split
-  · move_coins
-  · clar_step
-    split
-    · move_coins
-    · clar_step; exact hr
+  refine sbtc_correct.leaves trivial hi ((VaultKept.tracks (cells := []) (by simp)).refl) fun src dst a s' hm m => ?_
+  refine ⟨by rw [m.map], by rw [m.var], m.kept (r := vault) ?_, ?_⟩
+  · simpa using sender_outside ho hm
+  · rw [held_eq, held_eq, m.only.ft _ _ (by decide)]; exact Nat.le_refl _
 
 theorem check_unchanged (d : Nat) (ctx : Ctx) (args : List Value) (s : State) :
     (callN hbtc d true ctx blacklist "check-is-not-full-two" args s).Leaves (VaultKept s) :=

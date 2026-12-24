@@ -69,7 +69,8 @@ The number after `version` in `clarity_contract` is the Clarity version that the
 | Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
 | Show what a function can't change | `callN_changesOnly (by decide +kernel)`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
 | Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
-| Show who a function works for | `callN_guarded (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean) |
+| Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
+| Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
 | Use what holds for every contract, or prove such a fact | `Balanced`, `callN_keeps`, in [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) |
 | Reason about the sum of a map's entries | `SumAtMost` in [`Clarity/Total.lean`](../Clarity/Total.lean) |
 | Fail the build on a gap in a proof | `check_axioms theorem`, or `lake build --wfail` for all of them |
@@ -77,17 +78,17 @@ The number after `version` in `clarity_contract` is the Clarity version that the
 
 ## Three ways to prove something
 
-**Run the function.** This is about the bank example's `transfer`, for any amount and any caller. It moves only the coins of the
-account that signed the transaction (`tx-sender`), or returns an error and changes nothing. `Sat` also allows a run that aborts, which
-the VM undoes. `clar_run` leaves one goal for each way the call can end:
+**Run the function.** This is about the bank example's `deposit`, for any amount and any caller. It moves the caller's coins and
+records them, or returns an error and changes nothing. `Sat` also allows a run that aborts, which the VM undoes. `clar_run` leaves one goal for each way the call can end:
 
 ```lean
-theorem transfer (d : Nat) (ctx : Ctx) (s : State) (a : Nat) (src dst : Principal) :
-    (callN world (d + 3) true ctx coin "transfer" [.uint a, .principal src, .principal dst] s).Sat fun v s' =>
-      v = .ok (.bool true) ∧ ctx.sender = src ∧ Moved s src dst a s' ∨ (∃ e, v = .err e) ∧ s' = s := by
-  simp only [clar_find]
-  clar_run
-  all_goals …
+theorem deposit (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat) :
+    (callN world (d + 5) true ctx bank "deposit" [.uint a] s).Sat fun v s' =>
+      v = .ok (.bool true) ∧ Booked s ctx.sender ctx.sender bank a (owed s ctx.sender + a) (total s + a) s' ∨
+        (∃ e, v = .err e) ∧ s' = s := by
+  …
+  clar_run [h1, h2]
+  …
 ```
 
 **Read what it can write.** `cellsWritten` lists everything a function could write, including through the contracts it
@@ -103,9 +104,40 @@ theorem bank_changes … : (callN world d true ctx bank f args s).Keeps
 matter, and the source check extends it to whatever calls them. In [`Examples/Split.lean`](../Examples/Split.lean) that fact is that `transfer` never lowers the bank's coins
 unless the bank calls it. One more line shows the same for a contract that makes several transfers, without running it.
 
-For permissions there is `guardedBy`: it checks that a function can't succeed for a caller that a check such as
-`check-is-owner` refuses. [`Examples/Owned.lean`](../Examples/Owned.lean) is a small example. The [hBTC project](../hbtc/README.md)
-checks an access table of 130 functions this way in a few seconds.
+## Show who a function works for
+
+`onlyFor` checks the source for a comparison of the caller with an owner. This is all it takes for a setting that only the owner can
+change, in [`Examples/Owned.lean`](../Examples/Owned.lean):
+
+```lean
+contractCall_only (who := .caller) (keys := [.var owned "owner"]) (by decide +kernel) run
+```
+
+It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`.
+A key can also be a fixed address, `.address p`, and with several keys the address was one of them. The check follows the address through
+`let`, arguments, private functions and calls to other contracts. It understands `asserts!`, `try!`, `unwrap!`, `if`, `and` and `or`.
+
+If who may call is kept in a map, prove once which addresses the checking function refuses (`Refuses`), then use `callN_guarded`. The
+[hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
+
+## Use a standard token
+
+`Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply
+are what they should be, and that its other read-only functions return values of the right types.
+[`Examples/Coin.lean`](../Examples/Coin.lean) proves it for a small token in a few lines, and the
+[hBTC project](../hbtc/Hermetica/Tokens.lean) for sBTC and hBTC.
+
+A contract that uses the token then needs only that, and not the token's code. After `clar_stop "coin.transfer"` the run stops at each
+transfer, and `transferred` gives the ways it can have ended:
+
+```lean
+generalize hx : callN world _ _ _ _ "transfer" _ _ = x
+rcases token_correct.transferred (memo := none) trivial hx with ⟨t, rfl, -, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩
+```
+
+Here `m : TokenMoved …` says what moved, and `m.var` and `m.map` that storage is as before. `Sip010` allows a token that refuses every
+transfer. If you need one to succeed, prove `Token.Delivers` too. Read the `Token` that a theorem is about: its field `may` says whose
+coins a call may send.
 
 ## Say what storage holds
 
@@ -139,10 +171,10 @@ The fields of a tuple are in alphabetical order.
 
 - **`Sat` doesn't say that a call succeeds.** It allows an abort. State the result, as `can_withdraw` does, if you need one.
 - **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`.** The source checks (`changesOnly`, `staysWithin`,
-  `guardedBy`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
+  `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
-- **`guardedBy` is for checks of the immediate caller**, such as `(check-is-owner contract-caller)`. For a check of `tx-sender`,
-  run the function.
+- **`onlyFor` is about one address.** In `(or (is-eq tx-sender A) (is-eq contract-caller B))` there are two, so run such a function
+  instead. The same goes for an owner that is read through a function or a `let`.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.
 

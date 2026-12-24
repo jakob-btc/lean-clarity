@@ -217,4 +217,37 @@ def withGuard (f : World → Principal → Bool) : Bool := match load guarded wi
 #guard withGuard fun w p => guardedBy w p "yes" (p, "is-owner") && !guardedBy w p "open" (p, "is-owner")
 #guard withGuard fun w p => !guardedBy w p "early" (p, "is-owner") && guardedBy w p "early" (p, "is-owner") true
 
+/-- Does `f` only work for the owner, or for one of `more`? The contract's owner is a variable, and `ADMIN` is fixed. -/
+def only (who : Who) (f : String) (more : List Key := []) : Bool :=
+  match load ("(define-data-var owner principal tx-sender) (define-data-var other principal tx-sender) (define-data-var n uint u0)
+    (define-constant ADMIN .boss) (define-constant ERR (err u1))
+    (define-private (is-owner) (is-eq tx-sender (var-get owner)))
+    (define-private (check (p principal)) (ok (asserts! (is-eq p (var-get owner)) ERR)))
+    (define-read-only (same (a principal) (b principal)) (is-eq a b)) (define-public (set) (ok (var-set n u1))) " ++ f) with
+  | .ok c => onlyFor [c] c.id "f" who { keys := .var c.id "owner" :: more }
+  | .error _ => false
+-- the usual ways to check
+#guard only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (var-get owner)) ERR) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (begin (asserts! (is-eq (var-get owner) tx-sender) (err u5)) (ok (var-set n u1))))"
+#guard only .caller "(define-public (f) (if (is-eq contract-caller (var-get owner)) (ok (var-set n u1)) (err u1)))"
+#guard only .sender "(define-public (f) (begin (asserts! (is-owner) ERR) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (let ((who tx-sender)) (asserts! (is-eq who (var-get owner)) ERR) (ok (var-set n u1))))"
+#guard only .caller "(define-public (f) (begin (try! (check contract-caller)) (ok (var-set n u1))))"
+#guard only .caller "(define-public (f) (begin (unwrap! (check contract-caller) (err u7)) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (begin (asserts! (and (is-eq (var-get n) u0) (is-owner)) ERR) (ok (var-set n u1))))"
+#guard only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq tx-sender ADMIN)) ERR) (ok (var-set n u1))))" [.address (.contract 5 "boss")]
+-- and what isn't one
+#guard !only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq tx-sender ADMIN)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (begin (asserts! (is-eq tx-sender (var-get other)) ERR) (ok (var-set n u1))))"
+#guard !only .caller "(define-public (f) (begin (asserts! (is-eq tx-sender (var-get owner)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (begin (asserts! (not (is-owner)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (begin (asserts! (or (is-owner) (is-eq (var-get n) u0)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (begin (is-owner) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (begin (var-set n u1) (asserts! (is-owner) ERR) (ok true)))"
+#guard !only .sender "(define-public (f) (begin (var-set owner tx-sender) (asserts! (is-owner) ERR) (ok true)))"
+#guard !only .sender "(define-public (f) (begin (asserts! (is-owner) (ok false)) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f (who principal)) (begin (asserts! (is-eq who (var-get owner)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f (who principal)) (begin (asserts! (same who (var-get owner)) ERR) (ok (var-set n u1))))"
+#guard !only .sender "(define-public (f) (if (is-owner) (ok (var-set n u1)) (set)))"
+
 end Tests

@@ -130,6 +130,13 @@ theorem callN_deeper {w : World} {d e : Nat} (hd : d ≤ e) {i c p f vs s} (h : 
   obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le hd
   exact ((callN_upto w d k i c p f vs s).resolve_left fun ⟨r, hr⟩ => h r hr).symm
 
+/-- To show what a call can leave, it's enough to show it with more depth. -/
+theorem callN_leaves_deeper {w : World} {P : State → Prop} (n : Nat) {d : Nat} {i c p f vs s}
+    (h : (callN w (d + n) i c p f vs s).Leaves P) : (callN w d i c p f vs s).Leaves P := by
+  by_cases k : ∃ r, callN w d i c p f vs s = .stuck r
+  · obtain ⟨r, k⟩ := k; rw [k]; trivial
+  · rwa [callN_deeper (Nat.le_add_right d n) fun r e => k ⟨r, e⟩] at h
+
 end Clarity
 
 check_axioms Clarity.callN_deeper
