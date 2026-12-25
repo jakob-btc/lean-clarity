@@ -193,13 +193,24 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
       let fns := c.fns.filter fun (f, fd) => wanted s f && (fd.kind = .pub || !o.only.isEmpty)
       unless fns.isEmpty do
         found := true
-        let told := fns.map fun (f, fd) => (f, fd, Explore.explore world c.id f)
-        if o.json then all := all ++ [.mkObj [("contract", .str s.name), ("functions", .mkObj (told.map fun (f, _, e) => (f, Show.json y.short c.id e)))]] else
-        IO.println s.name
-        for (f, fd, e) in told do
-          IO.println s!"  {Show.paren (f :: fd.params)}"
-          for l in Show.lines y.short c.id e do IO.println l
-          IO.println ""
+        -- the functions, and then those that they refer to
+        let mut told : List (Principal × String × FnDef × Explore.Explored) := []
+        let mut next := fns.map fun (f, _) => (c.id, f)
+        while !next.isEmpty do
+          let new := next.filterMap fun (p, f) => (world.find p f).map fun fd => (p, f, fd, Explore.explore world p f)
+          told := told ++ new
+          next := (new.flatMap (·.2.2.2.parts)).eraseDups.filter fun (p, f) => !told.any fun t => t.1 = p && t.2.1 = f
+        let (own, parts) := (told.take fns.length, told.drop fns.length)
+        if o.json then
+          let list (key : Principal → String → String) (l : List (Principal × String × FnDef × Explore.Explored)) : Lean.Json :=
+            .mkObj (l.map fun (p, f, _, e) => (key p f, Show.json y.short p e))
+          all := all ++ [.mkObj [("contract", .str s.name), ("functions", list (fun _ f => f) own), ("parts", list (fun p f => s!"{p.text}.{f}") parts)]]
+        else
+          IO.println s.name
+          for (p, f, fd, e) in told do
+            IO.println s!"  {Show.paren (f :: fd.params)}{if p = c.id then "" else s!" of {y.short p}"}"
+            for l in Show.lines y.short p e do IO.println l
+            IO.println ""
   if o.json then IO.println (Lean.Json.arr all.toArray).pretty
   if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
   return if results.all (·.2.toOption.isSome) then 0 else 1

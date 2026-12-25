@@ -389,29 +389,31 @@ def asks (after : String) : Explore.Explored := explored s!"(define-data-var v u
   (define-public (f (c <t>)) (begin (var-set v u5) (try! (contract-call? c ping)) (ok {after})))"
 #guard !(asks "u1").complete
 #guard !(asks "(var-get v)").outcomes.any (·.result == .val (Explore.lit (.ok (.uint 5))))
-#guard (asks "u1").outcomes.all (·.left)
+#guard (asks "u1").outcomes.all (·.steps.any (!·.isEmpty))
 #guard !(told s!"(define-data-var v uint u0) (define-trait t ((ping () (response bool uint)))) (define-public (f (c <t>)) (begin (var-set v u5) (contract-call? c ping)))").any (·.contains "var-set")
 #guard ((asks "(is-eq stx-liquid-supply u0)").outcomes.any fun o => match o.result with | .val t => t.args.any fun a => a.args.any (·.head matches .unknown ..) | _ => false)
 #guard (asks "(stx-get-balance tx-sender)").outcomes.all fun o => match o.result with | .val t => !t.args.any (·.head == .read (.standard 0) .stxBalance 0) | _ => true
 -- a list that isn't known, and too many ways
-#guard !(explored "(define-data-var v uint u0) (define-private (g (x uint)) (var-set v x)) (define-public (f (l (list 5 uint))) (ok (map g l)))").complete
+#guard !(explored "(define-data-var v uint u0) (define-private (g (x uint)) (var-set v x)) (define-public (f (l (list 5 uint))) (ok (map g l)))").parts.isEmpty
 #guard (explored "(define-data-var v uint u0) (define-private (g (x uint)) (var-set v x)) (define-public (f) (ok (map g (list u1 u2))))").complete
 #guard (Explore.exploreWith (match load "(define-public (f (a uint)) (if (> a u1) (ok u1) (err u2)))" with | .ok c => [c] | _ => []) me "f" 3 none).cut
 
 /-- For every combination of small arguments, exactly one outcome of `f` applies, also in the order in which they are printed, and it has the
 interpreter's result. Recorded calls seldom hit the exact number at which a comparison turns. -/
-def alwaysAgrees (src : String) (inputs : List Value) : Bool := match load src with
+def alwaysAgrees (src : String) (inputs : List Value) (short : Option Nat := none) : Bool := match load src with
   | .error _ => false
   | .ok c => match deploy [c] 20 c Parse.emptyState, c.fns.lookup "f" with
     | .ok _ s, some fd =>
-      let e := Explore.explore [c] c.id "f"
+      let e := if short.isNone then Explore.explore [c] c.id "f" else Explore.exploreWith [c] c.id "f" 60000 short
       let ordered := e.inOrder
       let all := fd.params.foldl (fun (l : List (List Value)) _ => l.flatMap fun vs => inputs.map (· :: vs)) [[]]
       e.complete && all.all fun vs =>
-        let i : Explore.Inputs := { args := fd.params.zip vs, sender := .standard 9, caller := .standard 9, state := s }
+        let i := e.follow [c] 20 { args := fd.params.zip vs, sender := .standard 9, caller := .standard 9, state := s }
         let result (o : Explore.Outcome) : Option (Option Value) := match o.result with | .abort _ => some none | .val t | .ret t => (t.value i).map some
-        match e.outcomes.filter (·.reached i != some false), (transact [c] 20 (.standard 9) c.id "f" vs s).result s with
-        | [o], (r, _) => result o == some r && (r.isNone ||
+        match e.reached i, (transact [c] 20 (.standard 9) c.id "f" vs s).result s with
+        -- a step aborts, on the way to any of these
+        | (_, some a, _) :: more, (r, _) => r.isNone && more.all (·.2.1 == some a)
+        | [(o, none, some true)], (r, _) => result o == some r && (r.isNone ||
           ((ordered.find? fun x => Explore.anyHolds x.2 i != some false).map (result ·.1)) == some (some r))
         | _, _ => false
     | _, _ => false
@@ -462,5 +464,37 @@ def loops (after : String) : Explore.Explored := explored s!"(define-data-var v 
   (define-public (f (l (list 5 uint))) (begin (var-set v u5) (var-set w u6) (map g l) (ok {after})))"
 #guard !(loops "(var-get v)").outcomes.any (·.result == .val (Explore.lit (.ok (.uint 5))))
 #guard (loops "(var-get w)").outcomes.all (·.result == .val (Explore.lit (.ok (.uint 6))))
+
+-- loops over lists that aren't known, and what is written before, in and after them
+def lists : List Value := [[], [0], [1, 2], [3, 1, 4], [5, 5]].map fun l => .list (l.map Value.uint)
+#guard alwaysAgrees "(define-data-var v uint u0) (define-map m uint uint) (define-private (g (x uint) (acc (response uint uint)))
+    (match acc n (if (> x u3) (err n) (begin (map-set m x n) (var-set v (+ (var-get v) x)) (ok (+ n u1)))) e acc))
+  (define-public (f (l (list 5 uint))) (begin (var-set v u2) (let ((n (try! (fold g l (ok u0))))) (asserts! (> (var-get v) u4) (err n)) (var-set v (+ n (var-get v))) (ok (map-get? m u2)))))" lists
+#guard alwaysAgrees "(define-data-var v uint u1) (define-private (g (x uint)) (begin (var-set v (- (var-get v) x)) (var-get v)))
+  (define-public (f (l (list 5 uint))) (ok (map g l)))" lists
+-- the same loop again gives something else after a write, or for another sender
+#guard alwaysAgrees "(define-data-var v uint u1) (define-private (g (x uint)) (+ x (var-get v)))
+  (define-public (f (l (list 5 uint))) (let ((a (map g l))) (var-set v u7) (ok { a: a, b: (map g l) })))" lists
+#guard alwaysAgrees "(define-private (g (x uint) (acc (list 5 principal))) (default-to acc (as-max-len? (append acc tx-sender) u5)))
+  (define-public (f (l (list 5 uint))) (ok { a: (fold g l (list)), b: (try! (as-contract? () (fold g l (list)))) }))" lists
+#guard alwaysAgrees "(define-private (big (x uint)) (> x u2)) (define-public (f (l (list 5 uint))) (let ((k (filter big l))) (asserts! (is-some (element-at? k u0)) (err (len l))) (ok (- (len k) u1))))" lists
+#guard (explored "(define-private (g (x uint)) (+ x u1)) (define-public (f (l (list 5 uint))) (ok (map g l)))").parts == [(me, "g")]
+-- an optional field that holds a response, from a constant
+#guard alwaysAgrees "(define-public (f (a uint)) (ok (match (get w (element-at? (list {v: true, w: (ok -15)} {v: false, w: (if true (ok 22) (err u1))}) a)) r (is-ok r) false)))" uints
+-- functions as steps: a private one that writes, and a public one that fails
+def inSteps : String := "(define-data-var v uint u0) (define-private (g (x uint)) (if (> x u2) (begin (var-set v x) u1) (if (> x u1) (/ x (- x u2)) u5)))
+  (define-public (h (x uint)) (begin (var-set v (+ (var-get v) u10)) (asserts! (> x u1) (err x)) (asserts! (> x u3) (err u9)) (ok x)))
+  (define-public (f (a uint) (b uint)) (let ((x (g a)) (y (h b)) (z (var-get v))) (ok { x: x, y: y, z: z, g: (g b), v: (var-get v) })))"
+#guard alwaysAgrees inSteps uints (some 1)
+#guard match load inSteps with | .ok c => (Explore.exploreWith [c] c.id "f" 60000 (some 1)).parts == [(me, "g"), (me, "h")] | _ => false
+-- values that are too long to write out
+#guard alwaysAgrees "(define-public (f (a0 uint) (b0 uint)) (let ((a1 (bit-xor (bit-and a0 u3) (bit-or a0 u1))) (a2 (bit-xor (bit-and a1 u4) (bit-or a1 u2))) (a3 (bit-xor (bit-and a2 u5) (bit-or a2 u3))) (a4 (bit-xor (bit-and a3 u6) (bit-or a3 u4))) (a5 (bit-xor (bit-and a4 u7) (bit-or a4 u5))) (a6 (bit-xor (bit-and a5 u8) (bit-or a5 u6))) (a7 (bit-xor (bit-and a6 u9) (bit-or a6 u7))) (a8 (bit-xor (bit-and a7 u10) (bit-or a7 u8))) (a9 (bit-xor (bit-and a8 u11) (bit-or a8 u9))) (b1 (bit-xor (bit-and b0 u3) (bit-or b0 u1))) (b2 (bit-xor (bit-and b1 u4) (bit-or b1 u2))) (b3 (bit-xor (bit-and b2 u5) (bit-or b2 u3))) (b4 (bit-xor (bit-and b3 u6) (bit-or b3 u4))) (b5 (bit-xor (bit-and b4 u7) (bit-or b4 u5))) (b6 (bit-xor (bit-and b5 u8) (bit-or b5 u6))) (b7 (bit-xor (bit-and b6 u9) (bit-or b6 u7))) (b8 (bit-xor (bit-and b7 u10) (bit-or b7 u8))) (b9 (bit-xor (bit-and b8 u11) (bit-or b8 u9)))) (asserts! (not (is-eq a9 b9)) (err a9)) (ok { a: a9, b: b9 })))" uints
+-- what one condition says about another
+#guard (let (p, q, r) := (Explore.app (.input "p") [] (some .bool), Explore.app (.input "q") [] (some .bool), Explore.app (.input "r") [] (some .bool))
+  Explore.andT [Explore.notT p, Explore.orT [p, q]] == Explore.andT [Explore.notT p, q] && Explore.orT [p, Explore.andT [Explore.notT p, q]] == Explore.orT [p, q] &&
+  Explore.andT [r, Explore.orT [q, Explore.notT r]] == Explore.andT [r, q])
+-- what an `or` says is known afterwards
+#guard told "(define-public (f (a uint) (b uint)) (begin (asserts! (and (> a u1) (> b u1)) (err u1)) (asserts! (> a b) (err u2)) (ok a)))" ==
+  ["    (err u1)", "      when   (or (<= a u1) (<= b u1))", "    (ok a)", "      when   (< b a)", "    (err u2)", "      otherwise"]
 
 end Tests

@@ -91,7 +91,7 @@ partial def term (y : Names) (t : T) (top : Bool := false) : String :=
   | .input n, _ => n
   | .read p o n, _ =>
     let s := if bare o then " ".intercalate (op y p o) else paren (op y p o ++ as ())
-    if n = 0 then s else s!"(later#{n} {s})"
+    if n = 0 then s else s!"(after#{n} {s})"
   | .op .not, [a] => fact y a false
   | .op .lt, _ | .op .le, _ | .op .isEq, _ | .op .isSome, _ | .op .isOk, _ => fact y t true
   | .op o, _ => if bare o then " ".intercalate (op y (.standard 0) o) else paren (op y (.standard 0) o ++ as ())
@@ -102,8 +102,10 @@ partial def term (y : Names) (t : T) (top : Bool := false) : String :=
   | .and, _ => paren ("and" :: as ())
   | .or, _ => paren ("or" :: as ())
   | .fails o, _ => s!"{paren (pure o :: as ())} fails"
-  | .result n (some p) f, _ => s!"(result#{n} {paren ("contract-call?" :: principal y p :: f :: as ())})"
-  | .result n none f, a :: r => s!"(result#{n} {paren ("contract-call?" :: term y a :: f :: r.map (term y ·))})"
+  | .result _ (some p) f, _ => paren (if p = y.self then f :: as () else "contract-call?" :: principal y p :: f :: as ())
+  | .loop _ what f, _ => paren (what :: f :: as ())
+  | .alias n, _ => s!"long#{n}"
+  | .result _ none f, a :: r => paren ("contract-call?" :: term y a :: f :: r.map (term y ·))
   | .result .., _ => ""
   | .unknown n s, _ => if n = 0 then s else paren (s!"unknown#{n}" :: s.quote :: as ())
 
@@ -174,13 +176,24 @@ def ways (y : Names) (l : List (List Fact)) : List String :=
     let common := first.filter fun s => rest.all (·.contains s)
     let own := (all.map (·.filter (!common.contains ·))).eraseDups
     if own.any (·.isEmpty) then common else
-    common ++ [paren ("or" :: own.map fun | [s] => s | l => paren ("and" :: l))]
+    let one := paren ("or" :: own.map fun | [s] => s | l => paren ("and" :: l))
+    if one.length ≤ 100 then common ++ [one] else
+    let most := 12
+    common ++ "one of" :: ((own.take most).map ("- " ++ " and ".intercalate ·) ++ if most < own.length then [s!"- {own.length - most} more, which --json has"] else [])
 
 /-- Abort by abort, only what sets it off. -/
 def aborts (y : Names) (os : List Outcome) : List (String × String) :=
   (os.flatMap fun o => match o.result with
     | .abort e => o.triggers.map fun | some f => (errName e, s!"when {fact y f.t f.holds}") | none => (errName e, "always")
     | _ => []).eraseDups
+
+/-- The term for what step `n` gives, if it is there. -/
+partial def _root_.Clarity.Explore.T.find (t : T) (n : Nat) : Option T :=
+  if (match t.head with | .result m .. | .loop m .. => m == n | _ => false) then some t else t.args.findSome? (·.find n)
+def _root_.Clarity.Explore.Explored.used (e : Explored) (n : Nat) : Option T :=
+  let all := (e.outcomes.flatMap fun o => o.when_.flatMap (·.map (·.t)) ++ (match o.result with | .val t | .ret t => [t] | .abort _ => []) ++
+    o.store.log.flatMap fun | .set _ k v => k.toList ++ [v] | _ => []) ++ e.long.map (·.2) ++ e.names.map (·.1) ++ e.steps.flatMap (·.args)
+  all.findSome? (·.find n)
 
 /-- Names for the terms, longer ones first, so that a name is used where it says the most. -/
 def naming (short : Principal → String) (self : Principal) (e : Explored) : Names × List (String × T) := Id.run do
@@ -196,13 +209,25 @@ def naming (short : Principal → String) (self : Principal) (e : Explored) : Na
     let s := s.pushn '\'' same
     y := { y with given := y.given ++ [(t, s)] }
     out := out ++ [(s, t)]
+  -- what a step gives is written out once
+  for st in e.steps do
+    if let some t := e.used st.n then
+      let s := s!"result#{st.n}"
+      y := { y with given := y.given ++ [(t, s)] }
+      out := out ++ [(s, t)]
+  for (n, t) in e.long do
+    let s := s!"long#{n}"
+    y := { y with given := y.given ++ [(app (.alias n) [], s)] }
+    out := out ++ [(s, t)]
   return (y, out)
 
 /-- Those names that the lines above use, and those that these use in turn. -/
 partial def used (y : Names) (all : List (String × T)) (roots : List T) : List (String × T) :=
   let rec find (t : T) (top : Bool) (seen : List String) : List String :=
     match (if top then none else y.given.find? (·.1 == t)) with
-    | some (u, n) => if seen.contains n then seen else find u true (n :: seen)
+    | some (_, n) => if seen.contains n then seen else match all.lookup n with
+      | some u => find u true (n :: seen)
+      | none => seen
     | none => t.args.foldl (fun seen a => find a false seen) seen
   let names := roots.foldl (fun seen t => find t false seen) []
   all.filter (names.contains ·.1)
@@ -230,9 +255,10 @@ def lines (short : Principal → String) (self : Principal) (e : Explored) : Lis
       s!"    {term y t}" :: (when_ ++ part "writes" (writes y o) ++ part "moves" (moves.map (act y)) ++ part "calls" (calls.map (act y)))
   let abort := (aborts y e.outcomes).map fun (n, c) => s!"      {n} {c}"
   let known := (used y names (roots e listed)).map fun (n, t) => s!"      {n} = {term y t true}"
+  let parts := e.parts.map fun (p, f) => s!"      {if p = self then f else s!"{y.short p}.{f}"}"
   let gaps := e.gaps ++ if e.cut then ["there are more ways to end than it went through"] else []
   ends ++ (if abort.isEmpty then [] else "    aborts" :: abort) ++ (if known.isEmpty then [] else "    where" :: known) ++
-    (if gaps.isEmpty then [] else "    not followed" :: gaps.map ("      " ++ ·))
+    (if parts.isEmpty then [] else "    see also" :: parts) ++ (if gaps.isEmpty then [] else "    not followed" :: gaps.map ("      " ++ ·))
 
 /-- Everything, also what the text leaves out: the whole way to each abort. -/
 def json (short : Principal → String) (self : Principal) (e : Explored) : Lean.Json :=
@@ -244,7 +270,7 @@ def json (short : Principal → String) (self : Principal) (e : Explored) : Lean
     [("when", .arr (o.when_.map fun fs => list (fs.map fun f => fact y f.t f.holds).eraseDups).toArray)] ++
     match o.result with | .abort _ => [] | _ => [("writes", list (writes y o)), ("moves", list ((o.store.acts.reverse.filter (!· matches .call ..)).map (act y))),
       ("calls", list ((o.store.acts.reverse.filter (· matches .call ..)).map (act y)))]
-  .mkObj [("complete", .bool e.complete), ("notFollowed", list e.gaps), ("stopped", .bool e.cut), ("outcomes", .arr (e.outcomes.map one).toArray),
+  .mkObj [("complete", .bool e.complete), ("seeAlso", list (e.parts.map fun (p, f) => s!"{p.text}.{f}")), ("notFollowed", list e.gaps), ("stopped", .bool e.cut), ("outcomes", .arr (e.outcomes.map one).toArray),
     ("where", .mkObj (names.map fun (n, t) => (n, .str (term y t true))))]
 
 end Show

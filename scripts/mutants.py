@@ -174,6 +174,15 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("explore: a condition inside another counts the wrong way", "t.given a (!unit) again", "t.given a unit again", "partial def junction"),
+    ("explore: a choice counts as all of it", "| .or, ts, false => ts.flatMap fun t => Fact.all", "| .or, ts, _ => ts.flatMap fun t => Fact.all", "partial def Fact.all"),
+    ("explore: one way of several is left out", "own ++ apart_ kept", "own ++ (apart_ kept).flatMap (·.map ([·]))", "def Explored.inOrder"),
+    ("explore: a step gives the same after a write", "s.args == args && s.log == p.store.log", "s.args == args", "def step (h : Here)"),
+    ("explore: a step gives the same for another sender", "&& s.sender == h.sender && s.caller == h.caller", "", "def step (h : Here)"),
+    ("explore: a private step writes nothing", "| .priv => value (after h p n q f as) t", "| .priv => value p t", "partial def whole"),
+    ("explore: a long value is another one", "g.long.find? (·.2 == t)", "g.long.head?.filter fun _ => true || (t == t)", "partial def small"),
+    ("explore: a loop's items have the wrong type", '| .atom "uint" => .uint | .atom "int" => .int', '| .atom "uint" => .int | .atom "int" => .int', "partial def shapeOf"),
+    ("explore: a loop doesn't count as a step", "{ after h p n h.self f as with steps := p.steps ++ [n] }", "(after h p n h.self f as)", "partial def loop"),
     ("explore: a transfer checks the balance before the amount", "both p (zero a) (value · (errT 3)) fun p => both p (eqT src dst) (value · (errT 2)) fun p => both p (ltT (balance p t src) a) (value · (errT 1)) fun p =>", "both p (ltT (balance p t src) a) (value · (errT 1)) fun p => both p (zero a) (value · (errT 3)) fun p => both p (eqT src dst) (value · (errT 2)) fun p =>", "| .ftTransfer t,"),
     ("explore: a transfer doesn't reach the recipient", "(addT (balance p t dst) a)", "(balance p t dst)", "| .ftTransfer t,"),
     ("explore: a burn leaves the supply", "(subT (supply p t) a)", "(supply p t)", "| .ftBurn t,"),
@@ -195,7 +204,7 @@ EXPLORING = [
     ("explore: try! goes on after an error", "(fun p => leave p (if t.isResponse", "(fun p => value p (if t.isResponse", "| .tryE a"),
     ("explore: an allowance for STX is never exceeded", "(i, ltT l total)", "(i, no)", "def closeAllowed"),
     ("explore: what isn't covered may leave", "(128, ltT (num 0) total)", "(128, no)", "def closeAllowed"),
-    ("explore: a condition is dropped though nothing implies it", "if follows size before (rest.map (·.1)) f.1 then", "if rest.length = 1 || follows size before (rest.map (·.1)) f.1 then", "def Explored.inOrder"),
+    ("explore: a condition is dropped though nothing implies it", "if follows size own (rest.map (·.1)) f.1 then", "if rest.length = 1 || follows size before (rest.map (·.1)) f.1 then", "def Explored.inOrder"),
     ("explore: a comparison is off by one", "if v then [((linear b).add (linear a) (-1)).add { const := 1 } (-1)]", "if v then [((linear b).add (linear a) (-1)).add { const := 2 } (-1)]", "def constraint"),
     ("explore: a field is there if its tuple is", "if a.isResponse = some false then isSomeT a else plain", "isSomeT a", "partial def isSomeT"),
     ("explore: what a public function moved counts though it aborted", "(if k = .priv then q else { q with store := p.store }, End.abort e)", "(q, End.abort e)", "settleAll (k"),

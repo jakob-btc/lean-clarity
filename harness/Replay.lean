@@ -1,6 +1,7 @@
 import Clarity.Parse
 import Coverage
 import Clarity.Explore
+import Show
 
 /-!
 # Replaying a recorded trace
@@ -180,33 +181,40 @@ initialize exploring : IO.Ref (Option Explored) ← IO.mkRef none
 
 /-- Exactly one outcome must be reached, with the VM's result, and with its state afterwards. `false` if something that isn't followed
 decides, which can't be so when the answer is complete. -/
-def judge (e : Explore.Explored) (i : Explore.Inputs) (result : String) (o : Json) (people : List String) : IO (Except String Bool) := do
-  let said := e.outcomes.map fun o => (o, o.reached i)
-  match said.filter (·.2 == some true), said.any (·.2 == none) with
-  -- what isn't followed has to be on the way to the outcome that it leaves open
-  | [], true => return if said.any fun (o, r) => r == none && !o.isOpen then .error "it can't be decided" else .ok false
-  | [], false => return if e.cut then .ok false else .error "none of the outcomes is reached"
-  | [(out, _)], open_ =>
-    if open_ && said.any (fun (o, r) => r == none && !o.isOpen) then return .error "another outcome can't be decided"
+def judge (e : Explore.Explored) (w : World) (i : Explore.Inputs) (result : String) (o : Json) (people : List String) : IO (Except String Bool) := do
+  let i := e.follow w depth i
+  let said := e.reached i
+  let undecided := said.filter (·.2.2 == none)
+  -- only what isn't known can leave an outcome open
+  if let some (out, _) := undecided.find? (!·.1.isOpen i) then
+    let y : Show.Names := { short := Principal.text, self := i.sender }
+    let facts := (out.when_.flatten.filter fun f => (f.t.value i).isNone).map fun f => short (Show.fact y f.t f.holds)
+    return .error s!"it can't be decided whether {", ".intercalate facts.eraseDups}"
+  match said.filter (·.2.2 == some true) with
+  | [] => return if undecided.isEmpty && !e.cut then .error "none of the outcomes is reached" else .ok false
+  | (_, some a, _) :: more =>
+    if more.any (·.2.1 != some a) then return .error "a step aborts, and there is another outcome"
+    if !undecided.isEmpty then return .ok false
+    return if result == s!"abort: {errName a}" then .ok true else .error s!"a step ends with {errName a}, and the VM {short result}"
+  | [(out, none, _)] =>
     -- as printed, the first that applies must be the same one
-    let first := (e.inOrder.map fun (o, ways) => (o, Explore.anyHolds ways i)).find? (·.2 != some false)
-    let same := match first with
+    let same := match (e.inOrder.map fun (o, ways) => (o, Explore.anyHolds ways i)).find? (·.2 != some false) with
       | some (o, some true) => o.result == out.result && o.store.log == out.store.log
-      | some (o, none) => o.isOpen
+      | some (o, none) => o.isOpen i
       | _ => false
     if !same && !(out.result matches .abort _) then return .error "the first outcome in order is another one"
     match out.result with
     | .abort a => return if result == s!"abort: {errName a}" then .ok true else .error s!"it says {errName a}, and the VM {short result}"
     | .val t | .ret t =>
       if result.startsWith "abort" then
-        return if out.left then .ok false else .error s!"it says no abort, and the VM {result}"
-      let some v := t.value i | return if !out.isOpen then .error "its result can't be computed" else .ok false
+        return if out.isOpen i then .ok false else .error s!"it says no abort, and the VM {result}"
+      let some v := t.value i | return if !out.isOpen i then .error "its result can't be computed" else .ok false
       let want ← ofExcept (Parse.value result)
       if v != want then return .error s!"it says {short (reprStr v)}, and the VM {short result}"
-      let some s := out.after i | return if !out.isOpen then .error "its state can't be computed" else .ok false
+      let some s := out.after i | return if !out.isOpen i then .error "its state can't be computed" else .ok false
       let bad ← compareState people o s
       return if bad.isEmpty then .ok true else .error (" ".intercalate bad)
-  | l, _ => return .error s!"{l.length} outcomes at once"
+  | l => return .error s!"{l.length} outcomes at once"
 
 def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : List Value) (sender : Principal) (s : State) (result : String) (o : Json)
     (people : List String) : IO Unit := do
@@ -217,12 +225,13 @@ def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : Lis
     | none =>
       let e := Explore.explore w c f
       (e, { x with known := (key, e) :: x.known, functions := x.functions + 1, complete := x.complete + if e.complete then 1 else 0 })
-  let x := match ← judge e { args := fd.params.zip args, sender, caller := sender, state := s } result o people with
+  let x := match ← judge e w { args := fd.params.zip args, sender, caller := sender, state := s } result o people with
     | .ok true => { x with agree := x.agree + 1 }
     | .ok false => { x with unsure := x.unsure + 1 }
     -- one owner moves more in it than the VM can add up, which explore leaves out
     | .error m => if c.text.endsWith ".rules" && f == "around" && result == "abort: overflow" then { x with unsure := x.unsure + 1 } else
-      if result == "abort: check" && !takes fd.types args then { x with types := x.types + 1 } else { x with bad := s!"{c.text}.{f}: {m}" :: x.bad }
+      -- harness/types.clar makes values that are longer than their declared type
+      if result == "abort: check" && (!takes fd.types args || c.text.endsWith ".types") then { x with types := x.types + 1 } else { x with bad := s!"{c.text}.{f}: {m}" :: x.bad }
   exploring.set (some x)
 
 def runStep (r : Run) (j : Json) : IO Run := do

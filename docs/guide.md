@@ -79,13 +79,14 @@ bank
 ```
 
 - **Read the results from the top.** The first one whose conditions hold is the one that happens, unless the function aborts.
-- **Storage and balances are those before the call.** `(later#1 …)` is what is there after an unfollowed step. `writes` lists only what no such
-  step may have changed since.
+- **Storage and balances are those before the call.** `writes` lists only what no later step may have changed again.
+- **`see also`** names functions that run as one step and are listed on their own below: one that a loop runs for every item, when the list
+  is unknown or has more than 20 items, and a long function that this one calls. `result#1` is what the first step gives, and `(after#1 …)`
+  is storage after it. A step can abort for the reasons in its own list.
 - **`aborts`** says what sets each abort off, if the function gets that far. If nothing does at that point, it says which condition led there. `--json` has all the conditions.
-- **`not followed`** names what it left out or had to guess. Without it, the list is complete, apart from what is below. It doesn't follow calls
-  to contracts that aren't there or that the caller names, loops over more than 20 items or an unknown list, and what is too long to read.
-  A long call to another contract is shown as one step. All of these can also abort, and can change storage, even that of the contract that
-  makes the call: the VM lets another contract call back into it.
+- **`not followed`** names what it left out or had to guess. If neither a function nor what it refers to has this line, the list is complete,
+  apart from what is below. It doesn't follow calls to contracts that aren't there or that the caller names. These can also abort, and can
+  change storage, even that of the contract that makes the call: the VM lets another contract call back into it.
 
 It doesn't list aborts for cost, for a value of the wrong type, or because one owner moves more of a token in a transaction than the VM can
 add up. It takes for granted that balances add up to no more than the supply, and that a public function is called by someone else than
