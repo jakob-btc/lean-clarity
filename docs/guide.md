@@ -90,7 +90,7 @@ bank
 
 It doesn't list aborts for cost, for a value of the wrong type, or because one owner moves more of a token in a transaction than the VM can
 add up. It takes for granted that balances add up to no more than the supply, and that a public function is called by someone else than
-its own contract, for someone else. Nothing here is proven, but it is [compared with the VM](model.md#real-contracts).
+its own contract, for someone else; the lists of functions under `see also` hold for any caller. Nothing here is proven, but it is [compared with the VM](model.md#real-contracts).
 
 Without `--function` it lists every public function. The option can be repeated, and then also takes read-only and private functions.
 

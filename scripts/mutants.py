@@ -183,7 +183,7 @@ EXPLORING = [
     ("explore: a long value is another one", "g.long.find? (·.2 == t)", "g.long.find? (fun _ => t.size > 0)", "partial def small"),
     ("explore: a field of an option isn't one", "some (.opt ((fieldType f (some t)).getD .nil))", "(fieldType f (some t)).map .opt", "def opType"),
     ("explore: two loops with other functions are the same", 's!"{what} {f}" (if builtin', 'what (if builtin', "partial def loop"),
-    ("explore: a built-in in a loop never aborts", "if rs.any (·.2 matches .abort _) then gap", "if rs.isEmpty then gap", "partial def loop"),
+    ("explore: a built-in in a loop never aborts", "if g.cut || rs.any (·.2 matches .abort _) then gap", "if g.cut then gap", "partial def loop"),
     ("explore: a step calls no other contract", "let open_ := !changesOnly h.w q f cells", "let open_ := false", "partial def after"),
     ("explore: a section is only for calls from outside", "how w k.1 k.2 false", "how w k.1 k.2 true", "partial def exploreAll"),
     ("explore: what moves comes from the recipient", ".act (.move (.ft me t) a src dst)", ".act (.move (.ft me t) a dst src)", "| .ftTransfer t,"),

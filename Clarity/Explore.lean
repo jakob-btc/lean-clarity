@@ -1041,8 +1041,8 @@ partial def loop (h : Here) (what f : String) (as : List T) (type : Option Shape
     let types := match what, as with
       | "fold", [a, b] => [itemType a.type, b.type]
       | _, _ => as.map fun (a : T) => itemType a.type
-    let (rs, _) := (callFn h false h.self f (types.zipIdx.map fun (t, i) => app (.unknown 0 (toString i)) [] t) {}).run { fuel := 1000 }
-    if rs.any (·.2 matches .abort _) then gap s!"whether {(f.splitOn "#").headD f} aborts in a round of {what}"
+    let (rs, g) := (callFn h false h.self f (types.zipIdx.map fun (t, i) => app (.unknown 0 (toString i)) [] t) {}).run { fuel := 1000 }
+    if g.cut || rs.any (·.2 matches .abort _) then gap s!"whether {(f.splitOn "#").headD f} aborts in a round of {what}"
   let n ← step h p s!"{what} {f}" (if builtin then none else some (h.self, f)) as expr
   let type ← match what with
     | "map" => pure ((← returns h h.self f (as.map (itemType ·.type))).map fun t => Shape.list maxBuff t)
@@ -1073,7 +1073,7 @@ partial def whole (h : Here) (inter : Bool) (kind : FnKind) (q : Principal) (f :
 partial def callFn (h : Here) (inter : Bool) (q : Principal) (f : String) (as : List T) (p : Path) : M Ends := do
   let some fd := h.w.find q f | unseen h (some q) f as (.callContract q f (vars as)) none p
   if 64 < h.depth then gap "calls that are nested too deep"; modify ({ · with cut := true }); return []
-  if let some most := h.short then
+  if let (some most, false) := (h.short, f.contains '#') then
     -- try it with little to spend, and forget about that if it's too much
     let g ← get
     let (rs, g') := (callFn { h with short := none } inter q f as p).run { g with fuel := min g.fuel 4000 }
@@ -1380,6 +1380,6 @@ def Explored.reached (e : Explored) (i : Inputs) : List (Outcome × Option Err �
     match anyHolds [way] i, steps.findSome? fun n => (i.ran.lookup n).bind (·.abort) with
     | some false, _ => none
     | _, some a => some ({ o with when_ := [way], steps := [steps] }, some a, some true)
-    | r, none => some ({ o with when_ := [way], steps := [steps] }, none, r)).foldl (fun l x => if l.any fun y => y.2 == x.2 then l else l ++ [x]) []
+    | r, none => some ({ o with when_ := [way], steps := [steps] }, none, r)).foldl (fun l x => if x.2.2.isSome && l.any fun y => y.2 == x.2 then l else l ++ [x]) []
 
 end Clarity.Explore

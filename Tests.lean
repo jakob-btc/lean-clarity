@@ -484,6 +484,9 @@ def lists : List Value := [[], [0], [1, 2], [3, 1, 4], [5, 5]].map fun l => .lis
 -- a built-in has no section, so what it may do wrong is said where the loop is
 #guard (explored "(define-public (f (l (list 5 uint))) (ok (fold - l u3)))").gaps == ["whether - aborts in a round of fold"]
 #guard (explored "(define-public (f (l (list 5 uint))) (ok (map is-eq l l)))").complete
+#guard match load "(define-public (f (l (list 5 uint)) (a uint)) (ok (+ (fold - l u3) (fold - (list a u1) u3))))" with
+  | .ok c => let e := Explore.exploreWith [c] c.id "f" 60000 (some 1); e.gaps == ["whether - aborts in a round of fold"] && e.parts.isEmpty && e.steps.length = 1
+  | _ => false
 #guard alwaysAgrees "(define-public (f (l (list 5 uint))) (ok { a: (map < l l), b: (map <= l l) }))" lists
 -- a contract that acts as itself calls its own function, whose section has to say what it does then
 #guard match load "(define-data-var v uint u0) (define-public (h (x uint)) (if (is-eq tx-sender current-contract) (if (> x u2) (begin (var-set v x) (ok u1)) (ok u7)) (if (> x u3) (err u2) (err u3))))
