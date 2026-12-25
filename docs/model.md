@@ -80,6 +80,11 @@ isn't proven, so `scripts/corpus.sh` compares it with 7,813 successful calls. No
 the signer paid, and 67 times the answer named them, once only as "an address from an argument". The other 8 go through a contract that the
 caller names, and there the answer is that it can't tell. This doesn't test which settings a function chooses, or the list of places to look.
 
+`clarity explore` lists the ways to end of each of those 6,725 functions, and calls the list complete for 4,213 of them. For the others it names what
+it left out, most often a call to a contract that the caller names. `scripts/explore.sh` compares it with the calls above. For 28,629 of them
+exactly one listed outcome applies, and it has the result and the storage that the VM had. In the other 2,991, something that it left out
+decides. None contradicts it.
+
 ## Known differences from the VM
 
 *The model goes on where the VM aborts. A proof about every run still holds, but the model can show a success that the VM refuses:*

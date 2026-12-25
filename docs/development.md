@@ -27,7 +27,7 @@ that each is caught:
 scripts/mutants.py
 ```
 
-It also takes the number of parallel jobs, and parts of the names of the bugs to plant.
+It plants bugs in `clarity explore`, too. It also takes the number of parallel jobs, and parts of the names of the bugs to plant.
 
 CI runs `check.sh` and the comparisons on every pull request, for the library and for hBTC. It doesn't run the planted bugs.
 
@@ -49,6 +49,13 @@ node harness/corpus.mjs fetch
 scripts/corpus.sh
 ```
 
+This compares the answers of `clarity explore` with every recorded call: exactly one of its outcomes must apply, with the VM's result and
+storage, unless something decides that it names as not followed. `compare.sh` and `fuzz.sh` run it for their own recordings.
+
+```bash
+scripts/explore.sh
+```
+
 ## Layout
 
 | Path | Contents |
@@ -57,6 +64,6 @@ scripts/corpus.sh
 | `cli/` | The command `clarity` |
 | `Examples/` | Small contracts and their proofs |
 | `hbtc/` | The hBTC proofs, as a project that uses the library |
-| `Tests.lean` | What the loader and the source checks must refuse |
+| `Tests.lean` | What the loader and the source checks must refuse, and what the command `clarity` must say |
 | `harness/` | Recording calls on the official VM, and replaying them in Lean |
 | `scripts/` | The commands above, and the pinned Lean image |

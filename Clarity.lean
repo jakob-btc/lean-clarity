@@ -9,5 +9,6 @@ import Clarity.Total
 import Clarity.Effects
 import Clarity.Guards
 import Clarity.Report
+import Clarity.Explore
 import Clarity.Token
 import Clarity.Invariant

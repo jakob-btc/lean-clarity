@@ -30,6 +30,10 @@ name = "replay"
 root = "Replay"
 srcDir = "harness"
 
+[[lean_lib]]
+name = "Show"
+srcDir = "cli"
+
 [[lean_exe]]
 name = "clarity"
 root = "Main"

@@ -49,6 +49,16 @@ const WAYS = {
   "no-echo": "(use-trait t .traits.t) (define-public (back (x <t>)) (ok tx-sender))",
 };
 for (const [name, source] of Object.entries(WAYS)) make(name, source);
+// a contract that is waiting for a call can be entered again, through another function
+make("waiting", `(define-trait t ((ping () (response bool uint))))
+(define-data-var v uint u0) (define-map m uint uint) (define-fungible-token gold)
+(define-public (set (n uint)) (begin (map-set m u1 n) (try! (ft-mint? gold n current-contract)) (ok (var-set v n))))
+(define-public (wait (x <t>)) (begin (var-set v u5) (map-set m u1 u6) (try! (contract-call? x ping)) (ok { v: (var-get v), m: (map-get? m u1), g: (ft-get-balance gold current-contract) })))
+(define-public (wait-as (x <t>)) (begin (var-set v u5) (try! (as-contract? () (try! (contract-call? x ping)))) (ok { v: (var-get v), m: (map-get? m u1), g: (ft-get-balance gold current-contract) })))
+(define-public (who-asks) (ok (is-eq tx-sender current-contract)))`);
+make("enters", "(define-public (ping) (contract-call? .waiting set u9))");
+make("asks", "(define-public (ping) (contract-call? .waiting who-asks))");
+make("stays", "(define-public (ping) (ok true))");
 enterEpoch();
 trace.people = [id("traits"), id("pal"), dep, ...users];
 
@@ -71,4 +81,5 @@ for (let k = 0; k < Number(steps); k++) {
     for (let i = 0; i < 4; i++) call("traits", "limited", [x, few(), few()], who());
   }
 }
+for (const c of ["enters", "asks", "stays"]) for (const f of ["wait", "wait-as"]) call("waiting", f, [one(c)], who());
 save(out);

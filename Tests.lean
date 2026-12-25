@@ -1,4 +1,5 @@
 import Clarity
+import Show
 
 /-!
 # What the loader refuses, and what the checks must not prove
@@ -353,5 +354,113 @@ def me : Principal := .contract 5 "t"
 -- anyone can stake, so an entry in `stakes` is no permission, and nor is one in `vips` or `seconds`. One in `admins` is
 #guard (answers.filter fun a => a.2.look (Report.open_ (answers.map (·.2)))).map (·.1) = ["seize", "unstake", "mint", "move", "ask", "pay-many", "capped", "register",
   "second", "vet", "reset", "either-one", "let-go", "rated"]
+
+/-! ## What `clarity explore` says -/
+
+def explored (src : String) : Explore.Explored := match load src with
+  | .ok c => Explore.explore [c] c.id "f"
+  | .error e => { outcomes := [], names := [], gaps := [e], cut := true }
+def told (src : String) : List String := Show.lines Principal.text me (explored src)
+/-- What it prints, without the space at the start of each line. -/
+def tells (src : String) (lines : List String) : Bool := (told src).map (·.trimAscii.toString) == lines
+
+#guard tells "(define-map debts principal uint) (define-data-var total uint u0) (define-fungible-token gold)
+    (define-read-only (owed (who principal)) (default-to u0 (map-get? debts who)))
+    (define-public (f (amount uint)) (let ((debt (owed tx-sender))) (asserts! (<= amount debt) (err u9))
+      (map-set debts tx-sender (- debt amount)) (var-set total (- (var-get total) amount)) (ft-transfer? gold amount tx-sender .x)))"
+  ["(err u9)", "when   (> amount (default-to u0 (map-get? debts tx-sender)))", "(err u3)", "when   (is-eq amount u0)", "(err u2)", s!"when   (is-eq tx-sender '{(Principal.contract 5 "x").text})",
+   "(err u1)", "when   (< (ft-get-balance gold tx-sender) amount)",
+   "(ok true)", "otherwise", "writes (map-set debts tx-sender (- (default-to u0 (map-get? debts tx-sender)) amount))", "(var-set total (- (var-get total) amount))", s!"moves  amount gold from tx-sender to '{(Principal.contract 5 "x").text}",
+   "aborts", "underflow when (< (var-get total) amount)"]
+-- the check rules out that the subtraction aborts, but a product has to fit
+#guard (explored "(define-public (f (a uint) (b uint)) (begin (asserts! (< b a) (err u1)) (ok (- a b u1))))").outcomes.length = 2
+#guard ((explored "(define-public (f (a uint) (b uint)) (ok (* a b)))").outcomes.filter (·.result matches .abort .overflow)).length = 1
+-- a name in a function that is called isn't the argument of the same name
+#guard tells "(define-private (g (x uint)) (let ((a (if (> x u5) x u7))) (* a a))) (define-public (f (a uint)) (ok (g a)))"
+  ["(ok (g a))", "always", "aborts", "overflow when (> (g a) max-uint)", "where", "a' = (if (> a u5) a u7)", "(g a) = (* a' a')"]
+-- the fallback of `unwrap!` runs in any case
+#guard ((explored "(define-data-var v uint u0) (define-public (f (a (optional uint))) (ok (unwrap! a (err (begin (var-set v u1) u2)))))").outcomes.filter
+  fun o => !o.store.log.isEmpty).length = 1
+-- two keys that may be the same
+#guard tells "(define-map m uint uint) (define-public (f (a uint) (b uint)) (begin (map-set m a u7) (ok (map-get? m b))))"
+  ["(ok (if (is-eq b a) (some u7) (map-get? m b)))", "always", "writes (map-set m a u7)"]
+-- a contract that the caller names can call this one again, through another function, and move STX
+def asks (after : String) : Explore.Explored := explored s!"(define-data-var v uint u0) (define-trait t ((ping () (response bool uint))))
+  (define-public (f (c <t>)) (begin (var-set v u5) (try! (contract-call? c ping)) (ok {after})))"
+#guard !(asks "u1").complete
+#guard !(asks "(var-get v)").outcomes.any (·.result == .val (Explore.lit (.ok (.uint 5))))
+#guard (asks "u1").outcomes.all (·.left)
+#guard !(told s!"(define-data-var v uint u0) (define-trait t ((ping () (response bool uint)))) (define-public (f (c <t>)) (begin (var-set v u5) (contract-call? c ping)))").any (·.contains "var-set")
+#guard ((asks "(is-eq stx-liquid-supply u0)").outcomes.any fun o => match o.result with | .val t => t.args.any fun a => a.args.any (·.head matches .unknown ..) | _ => false)
+#guard (asks "(stx-get-balance tx-sender)").outcomes.all fun o => match o.result with | .val t => !t.args.any (·.head == .read (.standard 0) .stxBalance 0) | _ => true
+-- a list that isn't known, and too many ways
+#guard !(explored "(define-data-var v uint u0) (define-private (g (x uint)) (var-set v x)) (define-public (f (l (list 5 uint))) (ok (map g l)))").complete
+#guard (explored "(define-data-var v uint u0) (define-private (g (x uint)) (var-set v x)) (define-public (f) (ok (map g (list u1 u2))))").complete
+#guard (Explore.exploreWith (match load "(define-public (f (a uint)) (if (> a u1) (ok u1) (err u2)))" with | .ok c => [c] | _ => []) me "f" 3 none).cut
+
+/-- For every combination of small arguments, exactly one outcome of `f` applies, also in the order in which they are printed, and it has the
+interpreter's result. Recorded calls seldom hit the exact number at which a comparison turns. -/
+def alwaysAgrees (src : String) (inputs : List Value) : Bool := match load src with
+  | .error _ => false
+  | .ok c => match deploy [c] 20 c Parse.emptyState, c.fns.lookup "f" with
+    | .ok _ s, some fd =>
+      let e := Explore.explore [c] c.id "f"
+      let ordered := e.inOrder
+      let all := fd.params.foldl (fun (l : List (List Value)) _ => l.flatMap fun vs => inputs.map (· :: vs)) [[]]
+      e.complete && all.all fun vs =>
+        let i : Explore.Inputs := { args := fd.params.zip vs, sender := .standard 9, caller := .standard 9, state := s }
+        let result (o : Explore.Outcome) : Option (Option Value) := match o.result with | .abort _ => some none | .val t | .ret t => (t.value i).map some
+        match e.outcomes.filter (·.reached i != some false), (transact [c] 20 (.standard 9) c.id "f" vs s).result s with
+        | [o], (r, _) => result o == some r && (r.isNone ||
+          ((ordered.find? fun x => Explore.anyHolds x.2 i != some false).map (result ·.1)) == some (some r))
+        | _, _ => false
+    | _, _ => false
+def uints : List Value := (List.range 6).map .uint
+def ints : List Value := [-3, -2, -1, 0, 1, 2, 3].map .int
+
+#guard alwaysAgrees "(define-public (f (a uint) (b uint) (c uint)) (begin (asserts! (< a b) (err u1)) (asserts! (<= b c) (err u2)) (asserts! (< (+ a u2) c) (err u3))
+  (asserts! (not (is-eq (- c a) u3)) (err u4)) (ok (- c a u2))))" uints
+#guard alwaysAgrees "(define-public (f (a uint) (b uint)) (begin (asserts! (> a b) (err u1)) (asserts! (> (+ b u2) a) (err u2)) (asserts! (is-eq a (+ b u1)) (err u3)) (ok a)))" uints
+#guard alwaysAgrees "(define-public (f (a uint) (b uint)) (let ((q (/ a u2)) (r (mod a u2))) (asserts! (<= q b) (err u1)) (asserts! (>= (* q u2) b) (err (+ q r)))
+  (asserts! (< a (* b u2)) (err u7)) (ok (- a q))))" uints
+#guard alwaysAgrees "(define-public (f (a int) (b int)) (begin (asserts! (< a b) (err 1)) (asserts! (> (+ a 2) b) (err 2)) (asserts! (>= (* a b) 0) (err 3)) (ok (/ b (- a 1)))))" ints
+#guard alwaysAgrees "(define-public (f (a int) (b int)) (let ((x (if (< a 0) (- 0 a) a)) (y (mod b 3))) (asserts! (>= x 1) (err y)) (asserts! (or (< b x) (is-eq a b)) (err 9)) (ok (pow x 2))))" ints
+#guard alwaysAgrees "(define-public (f (a uint) (b uint) (c uint)) (let ((m (if (< a b) a b)) (n (if (< m c) m c))) (asserts! (and (> n u0) (or (< a u4) (>= b u3))) (err n))
+  (ok (- (+ a b c) (* n u3)))))" uints
+
+#guard alwaysAgrees "(define-public (f (a uint) (b uint)) (begin (asserts! (not (<= a b)) (err u1)) (asserts! (not (<= a (+ b u1))) (err u2)) (ok a)))" uints
+#guard alwaysAgrees "(define-public (f (a uint)) (let ((q (/ a u3))) (asserts! (< (+ (* q u3) u1) a) (err u1)) (ok q)))" uints
+#guard alwaysAgrees "(define-public (f (a uint) (b uint)) (let ((r (mod a b))) (asserts! (< (+ r u1) b) (err u1)) (ok r)))" uints
+
+-- fields that are optional, in a tuple and in an optional one, and one key for two entries
+def options : List Value := [.none, .some (.uint 0), .some (.uint 1)]
+#guard alwaysAgrees "(define-public (f (a (optional uint)) (b (optional uint))) (let ((t { x: a, y: b, z: (if (is-some a) b none) }))
+  (asserts! (is-some (get x t)) (err u1)) (asserts! (is-some (get y t)) (err u2)) (ok (unwrap-panic (get z t)))))" options
+#guard alwaysAgrees "(define-map m uint { x: (optional uint), y: (optional uint) }) (define-public (f (a (optional uint)) (b (optional uint)))
+  (begin (map-set m u1 { x: a, y: b }) (match (map-get? m (default-to u1 a)) e (if (is-some (get x e)) (if (is-none (get y e)) (ok u1) (ok u2)) (ok u3)) (err u4))))" options
+#guard alwaysAgrees "(define-public (f (t { x: (optional uint), y: (optional uint) })) (if (is-some (get x t)) (if (is-none (get y t)) (ok u1) (ok u2)) (ok u3)))"
+  (options.flatMap fun a => options.map fun b => .tuple [("x", a), ("y", b)])
+-- what aborts inside a public function has moved nothing, so no allowance is exceeded
+#guard alwaysAgrees "(define-fungible-token ft) (define-private (mv (n uint)) (begin (unwrap-panic (ft-burn? ft u1 tx-sender)) (unwrap-panic (if (> n u3) none (some true)))))
+  (define-public (inner (n uint)) (begin (mv n) (ok true))) (define-public (g) (ft-mint? ft u9 tx-sender))
+  (define-public (f (n uint)) (begin (try! (g)) (restrict-assets? tx-sender () (is-ok (inner n)))))" uints
+#guard alwaysAgrees "(define-public (f (a int) (b int)) (ok (pow a b)))" ints
+-- a private function may be asked while the contract acts as itself
+#guard (explored "(define-private (f) (if (is-eq tx-sender current-contract) u1 u2))").outcomes.all (·.result != .val (Explore.lit (.uint 2)))
+-- all of what sets an abort off
+#guard (told "(define-public (f (a uint) (b uint)) (ok (pow a b)))").any (·.contains "arithmetic when (and (> b u4294967295) (> a u1))")
+#guard (told "(define-public (f) (ok (unwrap-panic (if true none (some u1)))))").any (·.contains "panic always")
+#guard (told "(define-fungible-token ft) (define-public (f) (ok (unwrap-panic (ft-burn? ft u1 tx-sender))))").any (·.contains "panic when (< (ft-get-balance ft tx-sender) u1)")
+#guard (told "(define-public (f (a uint) (o (optional uint)) (x principal)) (restrict-assets? tx-sender ((with-stx u5)) (try! (stx-transfer? a tx-sender x)) (unwrap-panic o)))").any (·.contains "panic when (is-none o)")
+-- a known reason, with fewer candidates left
+#guard (explored "(define-public (f (a bool) (b bool) (c bool)) (begin (asserts! (not (and a b c)) (err u1)) (asserts! a (err u2)) (asserts! (not (and b c)) (err u3)) (ok true)))").outcomes.length = 3
+-- the type of what an absent contract returns isn't known, so an overflow can't be ruled out
+#guard (explored "(define-public (f) (ok (+ (try! (contract-call? .gone x)) (try! (contract-call? .gone y)))))").outcomes.any (·.result matches .abort .overflow)
+
+-- a loop that isn't followed may change what it writes, and nothing else
+def loops (after : String) : Explore.Explored := explored s!"(define-data-var v uint u0) (define-data-var w uint u0) (define-private (g (x uint)) (var-set v x))
+  (define-public (f (l (list 5 uint))) (begin (var-set v u5) (var-set w u6) (map g l) (ok {after})))"
+#guard !(loops "(var-get v)").outcomes.any (·.result == .val (Explore.lit (.ok (.uint 5))))
+#guard (loops "(var-get w)").outcomes.all (·.result == .val (Explore.lit (.ok (.uint 6))))
 
 end Tests

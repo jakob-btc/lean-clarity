@@ -12,3 +12,4 @@ record harness/out < <(
     echo "values-$i harness/values.mjs $i $probe"; echo "assets-$i harness/assets.mjs $i $probe"; echo "rules-$i harness/rules.mjs $i $examples"
     echo "chain-$i harness/chain.mjs $i $examples"; echo "keys-$i harness/keys.mjs $i $examples"; echo "traits-$i harness/traits.mjs $i 1"; echo "types-$i harness/types.mjs $i 3"; done)
 replay --unreached harness/unreached.json --builtins harness/out/*.json
+scripts/explore.sh harness/out/*-[0-9]*.json
