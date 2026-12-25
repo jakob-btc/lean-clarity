@@ -19,6 +19,9 @@ structure Names where
 def pad (n : Nat) (s : String) : String := s.pushn ' ' (n - s.length)
 def paren (l : List String) : String := s!"({" ".intercalate l})"
 
+/-- A built-in given to a loop has a number after its name. -/
+def plain (f : String) : String := (f.splitOn "#").headD f
+
 def principal (y : Names) (p : Principal) : String := if p = y.self then "current-contract" else
   let s := y.short p
   if s = p.text then s!"'{s}" else s!".{s}"
@@ -103,7 +106,7 @@ partial def term (y : Names) (t : T) (top : Bool := false) : String :=
   | .or, _ => paren ("or" :: as ())
   | .fails o, _ => s!"{paren (pure o :: as ())} fails"
   | .result _ (some p) f, _ => paren (if p = y.self then f :: as () else "contract-call?" :: principal y p :: f :: as ())
-  | .loop _ what f, _ => paren (what :: f :: as ())
+  | .loop _ what f, _ => paren (what :: plain f :: as ())
   | .alias n, _ => s!"long#{n}"
   | .result _ none f, a :: r => paren ("contract-call?" :: term y a :: f :: r.map (term y ·))
   | .result .., _ => ""
@@ -142,8 +145,9 @@ def act (y : Names) : Act → String
   | .move a w s d => s!"{term y w} {asset y a} from {term y s} to {term y d}"
   | .mint a w d => s!"mints {term y w} {asset y a} for {term y d}"
   | .burn a w s => s!"burns {term y w} {asset y a} of {term y s}"
-  | .call (some p) f as => s!"{paren (principal y p :: f :: as.map (term y))}"
-  | .call none f (c :: as) => s!"{paren (term y c :: f :: as.map (term y))}"
+  | .call _ f as (some loop) => paren (loop :: plain f :: as.map (term y))
+  | .call (some p) f as _ => paren (if p = y.self then f :: as.map (term y) else principal y p :: f :: as.map (term y))
+  | .call none f (c :: as) _ => s!"{paren (term y c :: f :: as.map (term y))}"
   | .call .. => ""
 
 /-- What is written to variables and maps. Balances and owners follow from what moves. -/
@@ -239,7 +243,7 @@ def roots (e : Explored) (listed : List (Outcome × List (List Fact))) : List T 
     | _ => []) ++
   (match o.result with
     | .abort _ => []
-    | _ => o.store.acts.flatMap (fun | .move _ a b c => [a, b, c] | .mint _ a b | .burn _ a b => [a, b] | .call _ _ as => as) ++
+    | _ => o.store.acts.flatMap (fun | .move _ a b c => [a, b, c] | .mint _ a b | .burn _ a b => [a, b] | .call _ _ as _ => as) ++
       o.store.log.flatMap fun | .set (.var ..) k v | .set (.map ..) k v => k.toList ++ [if v.view matches .some _ then innerT v else v] | _ => [])
 
 def lines (short : Principal → String) (self : Principal) (e : Explored) : List String :=

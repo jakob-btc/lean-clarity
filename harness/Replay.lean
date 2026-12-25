@@ -181,7 +181,7 @@ initialize exploring : IO.Ref (Option Explored) ← IO.mkRef none
 
 /-- Exactly one outcome must be reached, with the VM's result, and with its state afterwards. `false` if something that isn't followed
 decides, which can't be so when the answer is complete. -/
-def judge (e : Explore.Explored) (w : World) (i : Explore.Inputs) (result : String) (o : Json) (people : List String) : IO (Except String Bool) := do
+def judge (e : Explore.Explored) (w : World) (i : Explore.Inputs) (result : String) (j : Json) (people : List String) : IO (Except String Bool) := do
   let i := e.follow w depth i
   let said := e.reached i
   let undecided := said.filter (·.2.2 == none)
@@ -212,11 +212,12 @@ def judge (e : Explore.Explored) (w : World) (i : Explore.Inputs) (result : Stri
       let want ← ofExcept (Parse.value result)
       if v != want then return .error s!"it says {short (reprStr v)}, and the VM {short result}"
       let some s := out.after i | return if !out.isOpen i then .error "its state can't be computed" else .ok false
-      let bad ← compareState people o s
+      let bad ← compareState people (← ofExcept (j.getObjVal? "observe")) s
+      if let some m := out.moved i then unless ← sameMoves j m do return .error "other tokens or STX move"
       return if bad.isEmpty then .ok true else .error (" ".intercalate bad)
   | l => return .error s!"{l.length} outcomes at once"
 
-def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : List Value) (sender : Principal) (s : State) (result : String) (o : Json)
+def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : List Value) (sender : Principal) (s : State) (result : String) (j : Json)
     (people : List String) : IO Unit := do
   let some x ← exploring.get | return
   let key := (w.length, c, f)
@@ -225,7 +226,7 @@ def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : Lis
     | none =>
       let e := Explore.explore w c f
       (e, { x with known := (key, e) :: x.known, functions := x.functions + 1, complete := x.complete + if e.complete then 1 else 0 })
-  let x := match ← judge e w { args := fd.params.zip args, sender, caller := sender, state := s } result o people with
+  let x := match ← judge e w { args := fd.params.zip args, sender, caller := sender, state := s } result j people with
     | .ok true => { x with agree := x.agree + 1 }
     | .ok false => { x with unsure := x.unsure + 1 }
     -- one owner moves more in it than the VM can add up, which explore leaves out
@@ -302,7 +303,7 @@ def runStep (r : Run) (j : Json) : IO Run := do
     if (Out.result s again).1 != (Out.result s out).1 then bad := "the noted run differs" :: bad
   if kind == "call" then if let some fd := r.world.find (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") then
     tryExplore r.world (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") fd (← (← ofExcept (j.getObjValAs? (List String) "args")).mapM fun a => ofExcept (Parse.value a))
-      (← ofExcept (Parse.contractId (← str j "sender"))) s (← str j "result") (← ofExcept (j.getObjVal? "observe")) r.people
+      (← ofExcept (Parse.contractId (← str j "sender"))) s (← str j "result") j r.people
   bad := bad ++ (← compareState r.people (← ofExcept (j.getObjVal? "observe")) next)
   let named := bad.map fun m => s!"step {r.steps} ({short what}): {m}"
   return { world, state := next, steps := r.steps + 1, mismatches := r.mismatches ++ named, noted, sites, people := r.people, blocks }

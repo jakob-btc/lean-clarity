@@ -481,6 +481,25 @@ def lists : List Value := [[], [0], [1, 2], [3, 1, 4], [5, 5]].map fun l => .lis
 #guard (explored "(define-private (g (x uint)) (+ x u1)) (define-public (f (l (list 5 uint))) (ok (map g l)))").parts == [(me, "g")]
 -- an optional field that holds a response, from a constant
 #guard alwaysAgrees "(define-public (f (a uint)) (ok (match (get w (element-at? (list {v: true, w: (ok -15)} {v: false, w: (if true (ok 22) (err u1))}) a)) r (is-ok r) false)))" uints
+-- a built-in has no section, so what it may do wrong is said where the loop is
+#guard (explored "(define-public (f (l (list 5 uint))) (ok (fold - l u3)))").gaps == ["whether - aborts in a round of fold"]
+#guard (explored "(define-public (f (l (list 5 uint))) (ok (map is-eq l l)))").complete
+#guard alwaysAgrees "(define-public (f (l (list 5 uint))) (ok { a: (map < l l), b: (map <= l l) }))" lists
+-- a contract that acts as itself calls its own function, whose section has to say what it does then
+#guard match load "(define-data-var v uint u0) (define-public (h (x uint)) (if (is-eq tx-sender current-contract) (if (> x u2) (begin (var-set v x) (ok u1)) (ok u7)) (if (> x u3) (err u2) (err u3))))
+    (define-public (f (a uint)) (as-contract? () (try! (h a))))" with
+  | .ok c =>
+    let how (w : World) (p : Principal) (f : String) (outside : Bool) := Explore.exploreWith w p f 60000 (some 1) outside
+    let oks (l : List ((Principal × String) × Explore.Explored)) := ((l.lookup (me, "h")).map fun e => (e.outcomes.filter fun o => match o.result with | .val t | .ret t => t.head == .lit (.ok (.uint 1)) | _ => false).length)
+    oks (Explore.exploreAll [c] [(me, "f")] how) == some 1 && oks (Explore.exploreAll [c] [(me, "h"), (me, "f")] how) == some 1 && oks (Explore.exploreAll [c] [(me, "h")] how) == some 0
+  | _ => false
+-- a step that calls a contract that the caller names may change anything
+#guard match load "(define-data-var v uint u0) (define-trait t ((ping () (response bool uint)))) (define-private (g (c <t>) (n uint)) (if (> n u1) (contract-call? c ping) (if (> n u0) (ok true) (err n))))
+    (define-public (f (c <t>) (n uint)) (begin (var-set v u5) (try! (g c n)) (ok (var-get v))))" with
+  | .ok c => (Explore.exploreWith [c] c.id "f" 60000 (some 1)).outcomes.all (·.result != .val (Explore.lit (.ok (.uint 5))))
+  | _ => false
+-- a field of an option is one, whatever is in it
+#guard (Explore.opType (.get "w") [Explore.app (.input "x") [] (some (.opt .nil))]) == some (.opt .nil)
 -- functions as steps: a private one that writes, and a public one that fails
 def inSteps : String := "(define-data-var v uint u0) (define-private (g (x uint)) (if (> x u2) (begin (var-set v x) u1) (if (> x u1) (/ x (- x u2)) u5)))
   (define-public (h (x uint)) (begin (var-set v (+ (var-get v) u10)) (asserts! (> x u1) (err x)) (asserts! (> x u3) (err u9)) (ok x)))

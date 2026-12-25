@@ -81,8 +81,8 @@ bank
 - **Read the results from the top.** The first one whose conditions hold is the one that happens, unless the function aborts.
 - **Storage and balances are those before the call.** `writes` lists only what no later step may have changed again.
 - **`see also`** names functions that run as one step and are listed on their own below: one that a loop runs for every item, when the list
-  is unknown or has more than 20 items, and a long function that this one calls. `result#1` is what the first step gives, and `(after#1 …)`
-  is storage after it. A step can abort for the reasons in its own list.
+  is unknown or has more than 20 items, and a long function that this one calls. `result#1` is what a step gives, and `(after#1 …)` is storage
+  after it. The numbers say nothing about the order. A step can abort for the reasons in its own list.
 - **`aborts`** says what sets each abort off, if the function gets that far. If nothing does at that point, it says which condition led there. `--json` has all the conditions.
 - **`not followed`** names what it left out or had to guess. If neither a function nor what it refers to has this line, the list is complete,
   apart from what is below. It doesn't follow calls to contracts that aren't there or that the caller names. These can also abort, and can

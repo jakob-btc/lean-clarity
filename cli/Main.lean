@@ -193,13 +193,7 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
       let fns := c.fns.filter fun (f, fd) => wanted s f && (fd.kind = .pub || !o.only.isEmpty)
       unless fns.isEmpty do
         found := true
-        -- the functions, and then those that they refer to
-        let mut told : List (Principal × String × FnDef × Explore.Explored) := []
-        let mut next := fns.map fun (f, _) => (c.id, f)
-        while !next.isEmpty do
-          let new := next.filterMap fun (p, f) => (world.find p f).map fun fd => (p, f, fd, Explore.explore world p f)
-          told := told ++ new
-          next := (new.flatMap (·.2.2.2.parts)).eraseDups.filter fun (p, f) => !told.any fun t => t.1 = p && t.2.1 = f
+        let told := (Explore.exploreAll world (fns.map fun (f, _) => (c.id, f))).filterMap fun ((p, f), e) => (world.find p f).map fun fd => (p, f, fd, e)
         let (own, parts) := (told.take fns.length, told.drop fns.length)
         if o.json then
           let list (key : Principal → String → String) (l : List (Principal × String × FnDef × Explore.Explored)) : Lean.Json :=

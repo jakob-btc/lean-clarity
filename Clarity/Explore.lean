@@ -30,7 +30,7 @@ inductive Head where
   | lit (v : Value)
   /-- An argument, `tx-sender` or `contract-caller`. -/
   | input (name : String)
-  /-- What storage held before the call, or after the unfollowed step `later`, if that isn't zero. -/
+  /-- What storage held before the call, or after the step `later`, if that isn't zero. -/
   | read (p : Principal) (o : Op) (later : Nat)
   /-- A built-in that uses no storage. Numbers are unbounded here: a path that aborts for that reason is another path. -/
   | op (o : Op)
@@ -40,7 +40,7 @@ inductive Head where
   | ite | and | or
   /-- Does this built-in abort, given these arguments? -/
   | fails (o : PureOp)
-  /-- What the unfollowed call `n` returned. Without a contract, that is the first argument. -/
+  /-- What the call `n` returned. Without a contract, that is the first argument. -/
   | result (n : Nat) (p : Option Principal) (f : String)
   /-- Something that isn't followed. -/
   | unknown (n : Nat) (what : String)
@@ -438,13 +438,14 @@ inductive Act where
   | move (a : Asset) (what src dst : T)
   | mint (a : Asset) (what dst : T)
   | burn (a : Asset) (what src : T)
-  | call (p : Option Principal) (f : String) (args : List T)
+  /-- `loop` is `fold`, `map` or `filter` if that is what runs `f`. -/
+  | call (p : Option Principal) (f : String) (args : List T) (loop : Option String := none)
 deriving BEq
 
 inductive Entry where
   /-- A map's value and a token's owner are options here. -/
   | set (c : Cell) (key : Option T) (v : T)
-  /-- After the unfollowed step `n`, anything may be different. -/
+  /-- After step `n`, anything may be different. -/
   | unseen (n : Nat)
   /-- After it, these may be. -/
   | blur (n : Nat) (cells : List Cell)
@@ -1017,14 +1018,14 @@ partial def many {α : Type} (l : List α) (f : Path → α → M Ends) (p : Pat
 partial def runArgs (h : Here) (es : List Expr) (p : Path) (k : Path → List T → M Ends) : M Ends := many es (fun p e => run h e p) p k
 
 /-- The path after step `n`, which runs `f`. -/
-partial def after (h : Here) (p : Path) (n : Nat) (q : Principal) (f : String) (as : List T) : Path :=
+partial def after (h : Here) (p : Path) (n : Nat) (q : Principal) (f : String) (as : List T) (loop : Option String := none) : Path :=
   let cells := loopCells h.w q f
   -- it may call a contract that isn't here
   let open_ := !changesOnly h.w q f cells
   let entries := (if cells.isEmpty then [] else [Entry.blur n cells]) ++ if open_ then [Entry.unseen n] else []
   { p with store := { p.store with
       log := entries ++ p.store.log
-      acts := if entries.isEmpty then p.store.acts else .call (some q) f as :: p.store.acts
+      acts := if entries.isEmpty then p.store.acts else .call (some q) f as loop :: p.store.acts
       unsure := p.store.unsure || open_ || cells.any fun | .ft .. | .nft .. | .stx => true | _ => false } }
 
 /-- A loop that isn't followed round by round. One round has a section of its own. -/
@@ -1034,13 +1035,20 @@ partial def loop (h : Here) (what f : String) (as : List T) (type : Option Shape
     | "fold", [a, b] => .fold f a b
     | "filter", [a] => .filter f a
     | _, _ => .map f vs
-  -- a built-in needs no section
-  let n ← step h p what (if f.contains '#' then none else some (h.self, f)) as expr
+  let builtin := f.contains '#'
+  if builtin then
+    -- it has no section, so say here what can go wrong in a round
+    let types := match what, as with
+      | "fold", [a, b] => [itemType a.type, b.type]
+      | _, _ => as.map fun (a : T) => itemType a.type
+    let (rs, _) := (callFn h false h.self f (types.zipIdx.map fun (t, i) => app (.unknown 0 (toString i)) [] t) {}).run { fuel := 1000 }
+    if rs.any (·.2 matches .abort _) then gap s!"whether {(f.splitOn "#").headD f} aborts in a round of {what}"
+  let n ← step h p s!"{what} {f}" (if builtin then none else some (h.self, f)) as expr
   let type ← match what with
     | "map" => pure ((← returns h h.self f (as.map (itemType ·.type))).map fun t => Shape.list maxBuff t)
     | "fold" => pure ((← returns h h.self f (as.zipIdx.map fun (a, i) => if i = 0 then itemType a.type else a.type)) <|> type)
     | _ => pure type
-  value { after h p n h.self f as with steps := p.steps ++ [n] } (app (.loop n what f) as type)
+  value { after h p n h.self f as what with steps := p.steps ++ [n] } (app (.loop n what f) as type)
 
 /-- A call to a function that isn't here. -/
 partial def unseen (h : Here) (q : Option Principal) (f : String) (as : List T) (expr : Expr) (type : Option Shape) (p : Path) : M Ends := do
@@ -1130,15 +1138,16 @@ def sender : T := app (.input "tx-sender") [] (some .principal)
 def caller : T := app (.input "contract-caller") [] (some .principal)
 
 /-- Every way in which a call to `f` can end, as far as `fuel` goes. -/
-def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : Option Nat) : Explored :=
+def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : Option Nat) (outside : Bool := true) : Explored :=
+  -- called from `outside`, neither by the contract itself nor for it
+
   match w.find p f with
   | none => { outcomes := [], names := [], gaps := ["no such function"], cut := true }
   | some fd =>
     let me := lit (.principal p)
     let args := (fd.params.zip fd.types).map fun (n, t) => app (.input n) [] (some (match t with | .trait _ => .principal | t => t))
     let h : Here := { w, self := p, sender, caller, short }
-    -- its own code can call the others while it acts as itself
-    let start : Path := { facts := if fd.kind = .pub then [sender, caller].map fun t => { t := eqT t me, holds := false, quiet := true } else [] }
+    let start : Path := { facts := if fd.kind = .pub && outside then [sender, caller].map fun t => { t := eqT t me, holds := false, quiet := true } else [] }
     let go : M Ends := do
       let rs ← run { h with env := fd.params.zip args } fd.body start
       callFn.settleAll fd.kind start rs
@@ -1152,13 +1161,26 @@ def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : O
     { params := fd.params, outcomes, names := g.names, gaps := g.gaps, cut := g.cut, steps := g.steps, long := g.long }
 
 /-- Follows every call, unless that gets too long to read. Then those with more than a few ways to end become steps. -/
-def explore (w : World) (p : Principal) (f : String) (fuel : Nat := 60000) : Explored := Id.run do
-  let mut best := exploreWith w p f fuel none
+def explore (w : World) (p : Principal) (f : String) (outside : Bool := true) (fuel : Nat := 60000) : Explored := Id.run do
+  let mut best := exploreWith w p f fuel none outside
   for most in [8, 3, 1] do
     if !best.cut && best.outcomes.length ≤ 25 then return best
-    let less := exploreWith w p f fuel (some most)
+    let less := exploreWith w p f fuel (some most) outside
     if best.cut || !less.cut && less.outcomes.length < best.outcomes.length then best := less
   return best
+
+/-- These functions, and then those that they refer to. A contract can call its own functions while it acts as itself, so one that another
+refers to is explored for any caller. -/
+partial def exploreAll (w : World) (fns : List (Principal × String)) (how : World → Principal → String → Bool → Explored := fun w p f o => explore w p f o) :
+    List ((Principal × String) × Explored) :=
+  let rec go (next done : List (Principal × String)) (told : List ((Principal × String) × Explored)) : List ((Principal × String) × Explored) :=
+    match next with
+    | [] => told
+    | k :: next => if done.contains k then go next done told else
+      let e := how w k.1 k.2 false
+      go (next ++ e.parts) (k :: done) (if told.any (·.1 == k) then told.map fun t => if t.1 == k then (k, e) else t else told ++ [(k, e)])
+  let own := fns.map fun k => (k, how w k.1 k.2 true)
+  go (own.flatMap (·.2.parts)) [] own
 
 /-! ## In order
 
@@ -1308,6 +1330,19 @@ def stateAfter (i : Inputs) (log : List Entry) : Option State :=
 /-- The state that an outcome leaves. -/
 def Outcome.after (o : Outcome) (i : Inputs) : Option State := stateAfter i o.store.log
 
+/-- What leaves whom: tokens, items and STX, the latest first, as `State` has them. Unknown if a step may move some. -/
+def Outcome.moved (o : Outcome) (i : Inputs) : Option State := o.store.acts.reverse.foldlM (init := { i.state with moved := [], nftMoved := [], stxMoved := [] }) fun s a => do
+  let (asset, what, src) ← match a with
+    | .move a w s _ | .burn a w s => some (a, w, s)
+    | .mint .. => return s
+    | .call .. => none
+  let .principal src ← src.value i | none
+  match asset, ← what.value i with
+  | .ft p t, .uint n => return { s with moved := (src, p, t, n) :: s.moved }
+  | .nft p t, v => return { s with nftMoved := (src, p, t, v) :: s.nftMoved }
+  | .stx, .uint n => return { s with stxMoved := (src, n) :: s.stxMoved }
+  | _, _ => none
+
 /-- Run the steps on these inputs, each from the state that it starts in. -/
 def Explored.follow (e : Explored) (w : World) (depth : Nat) (i : Inputs) : Inputs := Id.run do
   let mut i := i
@@ -1344,7 +1379,7 @@ def Explored.reached (e : Explored) (i : Inputs) : List (Outcome × Option Err �
   e.outcomes.flatMap fun o => ((o.when_.zip o.steps).filterMap fun (way, steps) =>
     match anyHolds [way] i, steps.findSome? fun n => (i.ran.lookup n).bind (·.abort) with
     | some false, _ => none
-    | _, some a => some (o, some a, some true)
-    | r, none => some (o, none, r)).foldl (fun l x => if l.any fun y => y.2 == x.2 then l else l ++ [x]) []
+    | _, some a => some ({ o with when_ := [way], steps := [steps] }, some a, some true)
+    | r, none => some ({ o with when_ := [way], steps := [steps] }, none, r)).foldl (fun l x => if l.any fun y => y.2 == x.2 then l else l ++ [x]) []
 
 end Clarity.Explore
