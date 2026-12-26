@@ -2,9 +2,10 @@
 name: release
 on:
   push: { tags: ["v*"] }
-  pull_request: { paths: [.github/workflows/release.yml, action.yml, lakefile.toml, lean-toolchain, scripts/Dockerfile] }
+  pull_request: { paths: [.github/workflows/release.yml, action.yml, lakefile.toml, lean-toolchain, scripts/Dockerfile, scripts/lean.sh] }
   workflow_dispatch:
 permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: "${{ github.event_name == 'pull_request' }}" }
 jobs:
   build:
     strategy:
@@ -23,7 +24,7 @@ jobs:
         run: scripts/lean.sh sh -c 'lake build clarity && cp "$(lean --print-prefix)/LICENSES" LICENSES-Lean'
         env: { LEAN_CPUS: 4 }
       - if: runner.os == 'macOS'
-        env: { FILE: "${{ matrix.lean }}", SHA256: "${{ matrix.sha256 }}" }
+        env: { FILE: "${{ matrix.lean }}", SHA256: "${{ matrix.sha256 }}", MACOSX_DEPLOYMENT_TARGET: "15.0" }
         run: |
           version=$(sed 's/.*:v//' lean-toolchain)
           curl -fsSL --retry 3 -o lean.tar.zst "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-$FILE.tar.zst"
@@ -31,7 +32,7 @@ jobs:
           mkdir lean && zstd -dc lean.tar.zst | tar x -C lean --strip-components 1
           PATH="$PWD/lean/bin:$PATH" lake build clarity
           cp lean/LICENSES LICENSES-Lean
-      - run: tar czf "clarity-$(uname -s)-$(uname -m).tar.gz" LICENSE NOTICE LICENSES-Lean -C .lake/build/bin clarity
+      - run: tar czf "clarity-$(uname -s)-$(uname -m).tar.gz" LICENSE NOTICE LICENSES-Lean -C cli LICENSES-others -C ../.lake/build/bin clarity
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "clarity-${{ matrix.runner }}", path: "clarity-*.tar.gz" }
   # on machines without Lean
@@ -68,3 +69,13 @@ jobs:
         run: |
           [ "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' lakefile.toml)" ]
           gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --verify-tag --generate-notes
+  # as others will use it, with the download
+  use:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./
+        with: { run: "check --clarity 4 Examples/coin.clar Examples/bank.clar" }

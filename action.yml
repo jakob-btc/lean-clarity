@@ -2,7 +2,9 @@ name: lean-clarity
 description: Check Clarity smart contracts, and prove or break properties of them
 inputs:
   run:
-    description: What to run, such as "check Clarinet.toml". The step fails if a property is broken or a contract can't be used.
+    description: >-
+      One command, such as "check Clarinet.toml", in one line and without spaces in file names.
+      The step fails if a property is broken or a contract can't be used.
     default: prove Clarinet.toml
 runs:
   using: composite
@@ -10,9 +12,10 @@ runs:
     - shell: bash
       env: { RUN: "${{ inputs.run }}" }
       run: |
-        # one that is there already is used as it is
-        if ! command -v clarity > /dev/null; then
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$GITHUB_ACTION_PATH/lakefile.toml")
+        case "$RUN" in *$'\n'*) echo "run has to be one command, in one line" >&2; exit 2 ;; esac
+        version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$GITHUB_ACTION_PATH/lakefile.toml")
+        # the same version may be there already
+        if [ "$(clarity --version 2> /dev/null)" != "$version" ]; then
           curl -fsSL --retry 3 "https://github.com/jakob-btc/lean-clarity/releases/download/v$version/clarity-$(uname -s)-$(uname -m).tar.gz" | tar xz -C "$RUNNER_TEMP" clarity
           PATH="$RUNNER_TEMP:$PATH"
         fi
