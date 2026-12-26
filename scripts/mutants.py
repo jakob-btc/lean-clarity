@@ -174,6 +174,10 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("sums: a write changes nothing", "subT (addT before new) old", "before", "partial def total"),
+    ("sums: what an entry was before still counts", "subT (addT before new) old", "addT before new", "partial def total"),
+    ("sums: every sum fits a number", "if h.fits then", "if false then", "partial def callFn"),
+    ("sums: a sum is never larger than a number", " || t.hasSum then", " then", "def bounds"),
     ("tests: a long function is taken to pass", "h.test || h.asked", "h.test", "partial def callFn"),
     ("tests: any-call in another contract is a call, too", "if h.sender != sender || h.caller != caller then", "if false then", "partial def run"),
     ("explore: a condition inside another counts the wrong way", "t.given a (!unit) again", "t.given a unit again", "partial def junction"),
@@ -265,6 +269,10 @@ PROVING = [
     ("tests: any-call may be used in restrict-assets?", " | .restrict .. => 0 < asks e", " => 0 < asks e", "partial def asksAs"),
     ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
     ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
+    ("sums: one entry may belong to two choices of arguments", "if !(mine.zip unknowns)", "if false && !(mine.zip unknowns)", "def Sum.of"),
+    ("sums: what isn't there counts, too", "if (run [.start p]).1.any", "if false && (run [.start p]).1.any", "def Sum.of"),
+    ("sums: an entry counts twice", ".ite same (.lit (.bool true))", ".ite (.lit (.bool false)) (.lit (.bool true))", "def lawsOf"),
+    ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testFails"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
@@ -321,7 +329,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith("tests:") else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith(("tests:", "sums:")) else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:

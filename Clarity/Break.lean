@@ -52,6 +52,50 @@ def Pool.of (w : World) : Pool :=
   { values := (named ++ [0, 1, 2, 5, 10, 100, 1000, 1000000, 1000000000000, maxUint].map Value.uint ++ [0, 1, -1, 1000, maxInt, minInt].map Value.int).foldl (fun l v => if l.any (· == v) then l else v :: l) []
     people, senders }
 
+/-! ## Sums
+
+The storage of the model can't be listed. So here the contracts take a note of each key under which they store something. -/
+
+/-- Nobody else can print a tuple with such a field. -/
+def noteName : String := " key"
+
+/-- The same, but it takes these notes for the maps in `cells`. -/
+partial def noting (cells : List Cell) (p : Principal) (e : Expr) : Expr :=
+  let go := noting cells p
+  match e with
+  | .op o es => match o, es.map go with
+    | .mapSet n _ _, k :: rest | .mapInsert n _ _, k :: rest =>
+      if !cells.contains (.map p n) then .op o (k :: rest) else
+        .let1 noteName k (.seq (.op .print [.tuple [noteName, "contract", "map"] [.var noteName, .lit (.principal p), .lit (.ascii n)]]) (.op o (.var noteName :: rest)))
+    | _, es => .op o es
+  | .lit _ | .var _ => e
+  | .ret e => .ret (go e) | .tryE e => .tryE (go e) | .asSelf e => .asSelf (go e) | .filter f e => .filter f (go e)
+  | .let1 n a b => .let1 n (go a) (go b) | .seq a b => .seq (go a) (go b)
+  | .unwrapE a b => .unwrapE (go a) (go b) | .unwrapErrE a b => .unwrapErrE (go a) (go b) | .fold f a b => .fold f (go a) (go b)
+  | .ite a b c => .ite (go a) (go b) (go c) | .matchOpt a x b c => .matchOpt (go a) x (go b) (go c) | .matchRes a x b y c => .matchRes (go a) x (go b) y (go c)
+  | .tuple ns es => .tuple ns (es.map go) | .call f es => .call f (es.map go) | .callContract q f es => .callContract q f (es.map go)
+  | .callTrait n t f es => .callTrait n t f (es.map go) | .map f es => .map f (es.map go)
+  | .asContract ks es b => .asContract ks (es.map go) (go b) | .restrict o ks es b => .restrict (go o) ks (es.map go) (go b)
+
+/-- Only what is needed for the sums that these properties use. -/
+def noted (w : World) (qs : List Property) : World :=
+  let cells := qs.flatMap (·.sums.flatMap (·.cells))
+  if cells.isEmpty then w else w.map fun c => { c with init := c.init.map fun (n, e) => (n, noting cells c.id e), fns := c.fns.map fun (n, f) => (n, { f with body := noting cells c.id f.body }) }
+
+def noteOf : Value → Option (Cell × Value)
+  | .tuple fs => do
+    let k ← fs.lookup noteName
+    let (some (.principal p), some (.ascii m)) := (fs.lookup "contract", fs.lookup "map") | none
+    return (.map p m, k)
+  | _ => none
+
+/-- The arguments for which there may be something to add up in this state, which a `noted` world has left. -/
+def choices (s : Explore.Sum) (st : State) : List (List Value) :=
+  (st.events.filterMap noteOf).foldl (init := []) fun l (c, k) =>
+    if !s.cells.contains c then l else match (s.touched c (Explore.lit k)).bind (·.mapM (·.val)) with
+      | some args => if l.any (· == args) then l else args :: l
+      | none => l
+
 abbrev R := StateM StdGen
 def pick {α : Type} [Inhabited α] (l : List α) : R α := do
   let n ← modifyGet fun g => randNat g 0 (l.length - 1)
@@ -96,13 +140,21 @@ def setUp (w : World) : Option State := (inOrder w).foldlM (init := first) fun s
   | .stuck _ => some <| c.init.foldl (init := s) fun s i => match deploy w depth { c with init := [i] } s with | .ok _ s => s | _ => s
   | _ => none
 
+def asking : Ctx := let u := users.headD (.standard 0); ⟨u, u, u⟩
+
+/-- With the sums for this state written into the functions that stand for them. -/
+def Property.summed (q : Property) (w : World) (s : State) : World := q.sums.foldl (init := w) fun w x =>
+  let all := (choices x s).map fun args => match callN w depth false ⟨asking.sender, asking.caller, x.self⟩ x.self x.called args s with | .ok (.uint n) _ => n | _ => 0
+  let body : Expr := if all.sum ≤ maxUint then .lit (.uint all.sum) else .op .div [.lit (.uint 1), .lit (.uint 0)]
+  w.map fun c => if c.id ≠ x.self then c else { c with fns := c.fns.map fun (n, f) => (n, if n = x.name then { f with body } else f) }
+
 /-- Is it not true? If the model can't tell, such as when it asks a contract that isn't here, that doesn't count. -/
 def Property.fails (q : Property) (w : World) (args : List Value) (s : State) : Bool :=
-  match callN w depth true ⟨users.headD (.standard 0), users.headD (.standard 0), users.headD (.standard 0)⟩ q.self q.called args s with | .ok v _ => v != .bool true | .stuck _ => false | _ => true
+  match callN (q.summed w s) depth true asking q.self q.called args s with | .ok v _ => v != .bool true | .stuck _ => false | _ => true
 
 /-- The start of a transaction. -/
 def fresh_ (s : State) (height : Nat) : State :=
-  { s with height, tenureHeight := height, burnHeight := 1000 + height, time := 1700000000 + 600 * height, moved := [], nftMoved := [], stxMoved := [], events := [] }
+  { s with height, tenureHeight := height, burnHeight := 1000 + height, time := 1700000000 + 600 * height, moved := [], nftMoved := [], stxMoved := [], events := s.events.filter fun e => (noteOf e).isSome }
 
 /-- The height at which a test runs after these calls. -/
 def after_ (calls : List Call) : Nat := (calls.map (·.height)).foldl max 10 + 1
@@ -137,9 +189,19 @@ def shorten (w : World) (q : Property) (s : State) (b : Broken) : Broken := (Lis
 def Broken.returns (b : Broken) (w : World) : Bool := b.calls.any fun c =>
   (reached w 1000 [(c.target, c.fn)] []).any fun (p, f) => (w.find p f).any fun fd => (reached w 1000 (fd.body.calls w p) []).contains (p, f)
 
+/-- The sums that a property uses, and the arguments that count for them, once it is broken. -/
+def Broken.sums (b : Broken) (w : World) (q : Property) : List (Explore.Sum × List (List Value)) := Id.run do
+  if q.sums.isEmpty then return []
+  let w := noted w [q]
+  let some s := (setUp w).bind fun s => b.calls.foldlM (fun s c => c.run w s) s | return []
+  return q.sums.map fun x => (x, choices x s)
+
 def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × Broken) := Id.run do
-  let some s0 := setUp w | return []
+  -- a sum that can't be followed is no sum
+  let qs := qs.filter (·.noSum.isNone)
   let o := Pool.of w
+  let w := noted w qs
+  let some s0 := setUp w | return []
   let fns := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (c.id, n, f.types) else none
   let mut g := mkStdGen seed
   let mut found : List (String × Broken) := []

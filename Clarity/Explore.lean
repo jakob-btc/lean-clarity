@@ -48,6 +48,9 @@ inductive Head where
   | loop (n : Nat) (what f : String)
   /-- A value that is too long to carry along, by its number in `Explored.long`. -/
   | alias (n : Nat)
+  /-- The `Sum` that this function of `p` stands for, which reads `cells`: before the call, or after the step `later`. It can be more than a
+  number in Clarity can be. -/
+  | sum (p : Principal) (f : String) (cells : List Cell) (later : Nat)
 deriving DecidableEq, Repr
 
 inductive T where
@@ -67,6 +70,8 @@ unsafe def T.eqImpl (a b : T) : Bool :=
 partial def T.eq (a b : T) : Bool :=
   a.hash == b.hash && a.size == b.size && decide (a.head = b.head) && a.args.length == b.args.length && (a.args.zip b.args).all fun (x, y) => x.eq y
 instance : BEq T := ⟨T.eq⟩
+
+partial def T.hasSum (t : T) : Bool := t.head matches .sum .. || t.args.any T.hasSum
 
 def app (h : Head) (args : List T) (type : Option Shape := none) : T :=
   .mk (args.foldl (fun n a => mixHash n a.hash) (hash (reprStr h))) (args.foldl (fun n a => n + a.size) 1) type h args
@@ -400,7 +405,7 @@ partial def linear (t : T) : Lin := match t.val, t.head, t.args with
 
 /-- What holds of a number by itself. A product or a power may be the very one whose size is in question. -/
 def bounds (t : T) : List Lin :=
-  let own := if t.head = .op .mul || t.head = .op .pow then (if t.type = some .uint then [{ terms := [(t, 1)] }] else []) else
+  let own := if t.head = .op .mul || t.head = .op .pow || t.hasSum then (if t.type = some .uint then [{ terms := [(t, 1)] }] else []) else
     -- the VM keeps heights and times in 64 bits
     if t.head matches .op .blockTime | .op .stacksHeight | .op .burnHeight | .op .tenureHeight then [{ terms := [(t, 1)] }, { terms := [(t, -1)], const := 2 ^ 64 - 1 }] else
     if t.type = some .uint then [{ terms := [(t, 1)] }, { terms := [(t, -1)], const := maxUint }] else
@@ -615,6 +620,34 @@ inductive Any where
   /-- Whatever leaves this storage. -/
   | state (log : List Entry)
 
+/-- `sum-of-f` stands for the sum of what `f` returns, over all arguments. Only entries of maps of the same contract may make that more
+than zero, and each belongs to one choice of arguments. -/
+structure Sum where
+  self : Principal
+  /-- `sum-of-f` -/
+  name : String
+  /-- `f` -/
+  called : String
+  fn : FnDef
+  /-- What stands for the arguments of `f`. -/
+  unknowns : List T
+  /-- The maps that it reads, and the key for these arguments. -/
+  keys : List (Cell × T)
+
+def Sum.cells (s : Sum) : List Cell := (s.keys.map (·.1)).eraseDups
+
+/-- What the arguments have to be for the key `pattern` to be `key`. The rest of the pattern may still differ. Nothing if that isn't clear. -/
+partial def solve (unknowns : List T) (pattern key : T) : Option (List (T × T)) :=
+  if unknowns.contains pattern then some [(pattern, key)] else
+  if pattern.val.isSome then some [] else
+  if let .tuple ns := pattern.head then do return (← (ns.zip pattern.args).mapM fun (n, a) => solve unknowns a (getT n key)).flatten else none
+
+/-- The only arguments for which `f` may have changed after a write to this entry. -/
+def Sum.touched (s : Sum) (c : Cell) (key : T) : Option (List T) := do
+  let (_, pattern) ← s.keys.find? (·.1 = c)
+  let found ← solve s.unknowns pattern key
+  s.unknowns.mapM fun u => (found.find? (·.1 == u)).map (·.2)
+
 structure Here where
   w : World
   self : Principal
@@ -628,6 +661,10 @@ structure Here where
   /-- This is the code of a test, not of what it calls. A public function that aborts then ends the test without a result. -/
   test : Bool := false
   any : Option Any := none
+  /-- What `sum-of-` functions stand for. Elsewhere they are what the source says. -/
+  sums : List Sum := []
+  /-- Does a sum that no number in Clarity can be abort? -/
+  fits : Bool := true
   /-- The function that is called next is what is asked about, so it isn't left as it is, however many ways to end it has. -/
   asked : Bool := false
 
@@ -1114,7 +1151,34 @@ partial def whole (h : Here) (inter : Bool) (kind : FnKind) (q : Principal) (f :
   | .priv => value (after h p n q f as) t
   | .pub => both p (isOkT t) (fun p => value (after h p n q f as) t) (value · t)
 
+/-- What `s.fn` returns for these arguments, on the storage after `log`. It never aborts. -/
+partial def entry (h : Here) (s : Sum) (args : List T) (log : List Entry) : M T := do
+  let rs ← run { w := h.w, self := s.self, sender := h.sender, caller := h.caller, env := s.fn.params.zip args } s.fn.body { store := { log } }
+  let ends := rs.filterMap fun (p, e) => match e with
+    | .val t | .ret t => some (andT (p.facts.reverse.map fun f => if f.holds then f.t else notT f.t), t)
+    | .abort _ => none
+  match ends.reverse with
+  | [] => return app (.unknown 0 s.called) []
+  | (_, t) :: rest => return rest.foldl (fun e (c, t) => iteT c t e) t
+
+/-- The sum on the storage after this log. A write to an entry changes it by as much as that entry. -/
+partial def total (h : Here) (s : Sum) (log : List Entry) : M T := do
+  let at_ (n : Nat) : T := app (.sum s.self s.name s.cells n) [] (some .uint)
+  match log with
+  | [] => return at_ 0
+  | .unseen n :: _ => return at_ n
+  | .blur n cells :: rest => if cells.any s.cells.contains then return at_ n else total h s rest
+  | .start q :: rest => if q = s.self then return num 0 else total h s rest
+  | .set c k _ :: rest =>
+    if !s.cells.contains c then return ← total h s rest
+    let some args := k.bind (s.touched c) | gap s!"a write that {s.name} can't follow"; return app (.unknown 0 s.name) []
+    let (before, old, new) := (← total h s rest, ← entry h s args rest, ← entry h s args log)
+    return if old == new then before else subT (addT before new) old
+
 partial def callFn (h : Here) (inter : Bool) (q : Principal) (f : String) (as : List T) (p : Path) : M Ends := do
+  if let some s := h.sums.find? fun s => s.self = q && s.name = f then
+    let t := p.settle (← total h s p.store.log)
+    return ← if h.fits then abortIf p (ltT (num maxUint) t) .overflow (value · t) else value p t
   let some fd := h.w.find q f | unseen h (some q) f as (.callContract q f (vars as)) none p
   if 64 < h.depth then gap "calls that are nested too deep"; modify ({ · with cut := true }); return []
   if h.test && fd.kind = .pub then

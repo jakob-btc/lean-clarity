@@ -52,7 +52,7 @@ partial def evaluated (t : T) (seen : List T := []) : List T :=
 
 /-- Is there such a value, if those in `known` are worked out? An argument or what storage holds always is one, but `(- a b)` may not be. -/
 partial def exists_ (known : List T) (t : T) : Bool :=
-  known.contains t || (t.head matches .lit _ | .input _ | .read .. | .tuple _) && t.args.all (exists_ known)
+  known.contains t || (t.head matches .lit _ | .input _ | .read .. | .tuple _ | .sum ..) && t.args.all (exists_ known)
 
 partial def contains (t u : T) : Bool := t == u || u.size < t.size && t.args.any (contains · u)
 
@@ -302,12 +302,72 @@ structure Property where
   fn : FnDef
   /-- No other property has it. -/
   name : String := called
+  /-- What the `sum-of-` functions stand for that it may call. -/
+  sums : List Sum := []
+  /-- Why one of them can't stand for a sum. -/
+  noSum : Option String := none
+  /-- It is so in any state, even if a sum is larger than a number can be. -/
+  law : Bool := false
 
 def Property.isTest (q : Property) : Bool := q.fn.kind = .priv
 
+/-! ## Sums -/
+
+/-- For following one function. -/
+def budget : Nat := 100000
+
+/-- `sum-of-f` has no arguments and is just `u0`, which it would be for the VM. Then it stands for the sum of `f` over all arguments. -/
+def isSum (n : String) (f : FnDef) : Bool := n.startsWith "sum-of-" && f.kind != .pub && f.params.isEmpty && f.body matches .lit (.uint 0)
+
+/-- What `sum-of-f` stands for. This makes sure that it is a sum of finitely many entries, and that each write changes only one of them. -/
+def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
+  let called := (name.drop "sum-of-".length).toString
+  let some fd := w.find p called | throw s!"{name} needs a function {called}"
+  if fd.kind = .pub || fd.params.isEmpty then throw s!"{called} has to be a read-only or private function with at least one argument"
+  let unknowns := (fd.params.zip fd.types).map fun (n, t) => app (.input s!"{name} {n}") [] (some (match t with | .trait _ => .principal | t => t))
+  let run (log : List Entry) := (Explore.run { w, self := p, sender, caller, env := fd.params.zip unknowns } fd.body { store := { log } }).run { fuel := budget }
+  let (ends, g) := run []
+  if g.cut || !g.gaps.isEmpty || !g.steps.isEmpty || !g.long.isEmpty then throw s!"{called} can't be followed"
+  if ends.any (·.2 matches .abort _) then throw s!"{called} may abort"
+  let values := ends.filterMap fun | (_, .val t) | (_, .ret t) => some t | _ => none
+  if values.any (·.type != some .uint) then throw s!"{called} has to return an unsigned number"
+  let terms := (ends.flatMap (·.1.facts.map (·.t)) ++ values).foldl (fun l t => subterms t l) []
+  let mut keys : List (Cell × T) := []
+  for t in terms do match t.head, t.args with
+    | .read q (.mapGet m _) 0, [k] => 
+      if q ≠ p then throw s!"{called} may only read maps of its own contract"
+      unless keys.any (fun x => x.1 = .map q m && x.2 == k) do keys := keys ++ [(.map q m, k)]
+    | .read .., _ => throw s!"{called} may only read maps"
+    | .input _, _ => unless unknowns.contains t do throw s!"{called} may not depend on who calls it"
+    | .op o, _ => if fromChain o then throw s!"{called} may not depend on the block"
+    | .lit _, _ | .tuple _, _ | .inner, _ | .innerErr, _ | .ite, _ | .and, _ | .or, _ | .fails _, _ => pure ()
+    | _, _ => throw s!"{called} can't be followed"
+  let s : Sum := { self := p, name, called, fn := fd, unknowns, keys }
+  for (c, k) in keys do
+    let some mine := s.touched c k | throw s!"{called} has to use all its arguments, as they are, in the key of each map"
+    -- another key of the same map must belong to the same arguments
+    let any := app (.input "any entry") [] (match w.contract p, c with | some c', .map _ m => ((c'.decls.maps.find? (·.1 = m)).map (·.2.1)) | _, _ => none)
+    if !(mine.zip unknowns).all (fun (a, b) => a == b) || keys.any (fun (c', k') => c' = c && ((solve unknowns k any).map (·.map (·.2))) != ((solve unknowns k' any).map (·.map (·.2)))) then
+      throw s!"{called} may read a map only for one key"
+  -- without entries there must be nothing to add up
+  if (run [.start p]).1.any fun | (_, .val t) | (_, .ret t) => t.val != some (.uint 0) | _ => true then throw s!"{called} has to be u0 where there is no entry"
+  return s
+
+/-- The sums that a function may ask for. -/
+def sumsIn (w : World) (p : Principal) (f : String) : List (Except String Sum) :=
+  (reached w 2000 [(p, f)] []).filterMap fun (q, n) => if (w.find q n).any (isSum n) then some (Sum.of w q n) else none
+
+/-- Does this code ask for a sum? -/
+def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w 2000 (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)
+
 def properties (w : World) : List Property :=
+  -- most projects have none
+  let sums (p : Principal) (f : String) := if w.any fun c => c.fns.any fun (n, f) => isSum n f then sumsIn w p f else []
   let all : List Property := w.flatMap fun c => c.fns.filterMap fun (n, f) =>
-    if n.startsWith "invariant-" && f.kind = .readOnly || n.startsWith "test-" && f.kind = .priv then some { self := c.id, called := n, fn := f } else none
+    if n.startsWith "invariant-" && f.kind = .readOnly || n.startsWith "test-" && f.kind = .priv then
+      let found := sums c.id n
+      some { self := c.id, called := n, fn := f, sums := found.filterMap (·.toOption), noSum := found.findSome? fun | .error e => some e | .ok _ => none }
+    else none
   all.map fun q => if (all.filter (·.called = q.called)).length ≤ 1 then q else
     let short : Principal → String | .contract _ c => c | p => p.text
     let clash := all.any fun r => r.called = q.called && r.self ≠ q.self && short r.self = short q.self
@@ -363,7 +423,7 @@ def asker (n : String) : T := app (.input s!"whoever asks for {n}") [] (some .pr
 /-- Run it on the storage that `p` leaves. -/
 def Property.run (q : Property) (w : World) (args : List T) (p : Path) : M Ends := do
   let who := asker q.name
-  let rs ← Explore.run { w, self := q.self, sender := who, caller := who, env := q.fn.params.zip args } q.fn.body p
+  let rs ← Explore.run { w, self := q.self, sender := who, caller := who, sums := q.sums, fits := !q.law, env := q.fn.params.zip args } q.fn.body p
   return rs.map fun (p, e) => (p, match e with | .ret t => .val t | e => e)
 
 /-- That it is true, as one condition. Nothing if that isn't known. -/
@@ -402,6 +462,10 @@ partial def touches (p : Principal) (e : Expr) : List Cell :=
 def readOf (t : T) : Option (Cell × Option T) := match t.head with
   | .read p o _ => (cellOf p o).map fun c => (c, t.args.head?)
   | _ => none
+/-- What this very term reads. -/
+def readCells (t : T) : List Cell := match t.head with
+  | .sum _ _ cs _ => cs
+  | _ => (readOf t).toList.map (·.1)
 
 /-- What a property says without any call before it, with its reads. -/
 structure Known where
@@ -412,9 +476,8 @@ structure Known where
   needs : List Principal
   /-- Only a guess, which most often is wrong. The proof of another property doesn't look at it. -/
   guess : Bool := false
-
-/-- For following one function. -/
-def budget : Nat := 100000
+  /-- It is about any two choices of the same arguments. -/
+  pairs : Bool := false
 
 /-- Something that has to keep the properties, too: a function, and for whom it runs. -/
 structure Part where
@@ -434,6 +497,8 @@ structure Setting where
   entries : List Part := []
   /-- `Prove.below` for each contract. -/
   under : List (Principal × List Principal)
+  /-- What is always so of the sums that the properties use. -/
+  laws : List Known := []
 
 def Setting.below (s : Setting) (p : Principal) : List Principal := (s.under.lookup p).getD []
 
@@ -446,7 +511,11 @@ def Known.instances (k : Known) (reads : List (Cell × T)) : List (List T) := Id
       if c = d then if let some found := matches_ us pattern key [] then
         let args := us.map fun u => ((found.find? (·.1 == u)).map (·.2)).getD u
         unless out.any (· == args) do out := out ++ [args]
-  return out.take 16
+  -- a law about just any entry says nothing, and only hides what is missing
+  if k.pairs then
+    let one := (out.map (·.take (us.length / 2))).filter (·.all (!us.contains ·))
+    return (one.zipIdx.flatMap fun (a, i) => (one.drop (i + 1)).map (a ++ ·)).take 10
+  return if k.q.law then out.filter (·.all (!us.contains ·)) |>.take 16 else out.take 16
 
 def Lit.ofFact (f : Fact) : Lit := (f.t, f.holds)
 
@@ -456,10 +525,10 @@ def possible (s : Setting) (there : List Principal) (q : Property) (facts : List
   let terms := facts.foldl (fun l f => subterms f.1 l) []
   let written := log.filterMap fun | .set c (some k) _ => some (c, k) | _ => none
   -- only the properties that have to do with it, by the storage they read, or with one that has
-  let mut cells := (terms.filterMap readOf).map (·.1)
+  let mut cells := (terms.flatMap readCells).eraseDups
   let mut related : List Known := []
   let there := there ++ ((s.known.find? (·.q.name = q.name)).map (·.needs)).getD []
-  let usable := s.known.filter fun k => k.needs.all there.contains && (!k.guess || k.q.name = q.name)
+  let usable := s.laws ++ s.known.filter fun k => k.needs.all there.contains && (!k.guess || k.q.name = q.name)
   for _ in usable do
     let new := usable.filter fun k => k.cells.any cells.contains && related.all (·.q.name ≠ k.q.name)
     if new.isEmpty then break
@@ -488,7 +557,7 @@ def possible (s : Setting) (there : List Principal) (q : Property) (facts : List
     if answer.isNone then break
   -- what is said of the arguments of other properties explains nothing
   if let some m := answer then
-    let others := s.known.flatMap fun k => if k.q.name = q.name then [] else asker k.q.name :: k.q.unknowns
+    let others := (s.laws ++ s.known).flatMap fun k => if k.q.name = q.name then [] else asker k.q.name :: k.q.unknowns
     return some (m.filter fun (t, _) => !others.any (contains t ·))
   return none
 
@@ -678,11 +747,22 @@ def deployed (s : Setting) (c : Contract) : Verdict := Id.run do
 
 /-- What a property reads, if it can be followed. -/
 def about (w : World) (q : Property) : Option Known := Id.run do
+  if q.noSum.isSome then return none
   let (t, g) := (q.formula w q.unknowns []).run { fuel := budget }
   let some t := t | return none
   if guessed g then return none
   let reads := (subterms t).filterMap readOf
-  return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := (reads.map (·.1)).eraseDups, needs := q.needs w }
+  return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := ((subterms t).flatMap readCells).eraseDups, needs := q.needs w }
+
+/-- No entry is more than the sum, and no two are together. -/
+def lawsOf (w : World) (s : Sum) : List Known :=
+  let first := s.fn.params
+  let second := first.map ("other " ++ ·)
+  let at_ (ps : List String) : Expr := .call s.called (ps.map .var)
+  let law (n : String) (ps : List String) (types : List Shape) (body : Expr) := about w { self := s.self, called := s!"{n} law of {s.name}", sums := [s], law := true, fn := { kind := .readOnly, params := ps, types, body } }
+  let same : Expr := .op .isEq [.tuple first (first.map .var), .tuple first (second.map .var)]
+  (law "first" first s.fn.types (.op .le [at_ first, .call s.name []])).toList ++
+  ((law "second" (first ++ second) (s.fn.types ++ s.fn.types) (.ite same (.lit (.bool true)) (.op .le [.op .add [at_ first, at_ second], .call s.name []]))).map ({ · with pairs := true })).toList
 
 inductive Answer where
   | proved
@@ -789,6 +869,7 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
   let some c := s.w.contract q.self | return (some ("the test itself", []), done)
   let bodies := (reached s.w 2000 [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
   let n := asks q.fn.body
+  if !q.sums.isEmpty || q.noSum.isSome then return (some ("the test itself, since only an invariant- can use a sum-of-", []), done)
   if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
   if asksAs q.fn.body then return (some ("the test itself, which may not use any-call in as-contract or restrict-assets?", []), done)
   if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
@@ -826,12 +907,14 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
 def prove (w : World) (broken : List String := []) (guess : Property → Bool := fun _ => false) : List (Property × Answer) := Id.run do
   let (tests, states) := ((properties w).filter fun q => !broken.contains q.name).partition (·.isTest)
   let all := states.map fun q => (q, (about w q).map ({ · with guess := guess q }))
-  let mut answers : List (Property × Answer) := all.filterMap fun (q, k) => if k.isNone then some (q, .open_ "the property itself, which isn't followed to its end" []) else none
+  let mut answers : List (Property × Answer) := all.filterMap fun (q, k) => if k.isNone then some (q, .open_ s!"the property itself, {match q.noSum with | some e => s!"since {e}" | none => "which isn't followed to its end"}" []) else none
   let mut known := all.filterMap (·.2)
   let start (l : List Known) (answers : List (Property × Answer)) (v : Verdict) : List Known × List (Property × Answer) :=
     (l.filter fun k => v.failed.all (·.1.name ≠ k.q.name), answers ++ (v.failed.foldl (fun l f => if l.any fun g => g.1.name = f.1.name then l else l ++ [f]) []).map fun (q, a, m) => (q, .open_ a m))
   let under := w.map fun c => (c.id, below w c.id)
   let entries := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (c.id, n) else none
+  let laws := (states.flatMap (·.sums)).foldl (init := ([] : List Known)) fun l s =>
+    if l.any fun k => k.q.self = s.self && k.q.sums.any (·.name = s.name) then l else l ++ lawsOf w s
   let mut kept : Setting × List Part := ({ w, known := [], under }, [])
   for _ in [0:all.length + 1] do
     if known.isEmpty then break
@@ -840,7 +923,7 @@ def prove (w : World) (broken : List String := []) (guess : Property → Bool :=
       let writes := loopCells w p n
       -- it can't touch what they are about
       if writes.all (!cells.contains ·) && changesOnly w p n writes then none else some { self := p, fn := n, sender, caller }
-    let s : Setting := { w, known, entries, under }
+    let s : Setting := { w, known, entries, under, laws }
     let mut out := later s
     for c in w do
       let v := deployed s c

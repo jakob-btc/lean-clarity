@@ -110,6 +110,7 @@ contracts, or of another order. For these, there is only what `clarity prove` sa
 - A contract outside the project may do anything that a contract can. It can only change the project's storage and tokens by calling
   its public functions.
 - Block heights and time never go back, and stay below 2^64, as the VM stores them.
+- A sum over a map changes with each write by as much as the entry that is written, and no two entries are more than the sum.
 - A `test-` property is run by an account or a contract outside the project. What the project's contracts do when they call each other is only
   covered by `any-call`, which starts with a call from outside.
 

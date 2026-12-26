@@ -1,0 +1,25 @@
+;; Votes on proposals. Weights have no limit, so all of them together can be more than a number can hold.
+(define-map votes { proposal: uint, voter: principal } uint)
+(define-map weights principal uint)
+(define-map seats uint principal)
+(define-data-var total uint u0)
+
+(define-public (vote (proposal uint) (weight uint))
+  (let ((key { proposal: proposal, voter: tx-sender }))
+    (asserts! (is-none (map-get? votes key)) (err u1))
+    (map-set votes key weight)
+    (if (is-eq proposal u1) (var-set total (+ (var-get total) weight)) true)
+    (ok true)))
+
+(define-public (weigh (weight uint)) (ok (map-set weights tx-sender weight)))
+(define-public (sit (seat uint)) (begin (asserts! (< seat u3) (err u2)) (ok (map-insert seats seat tx-sender))))
+;; one is there from the start
+(define-map paid principal uint)
+(map-set paid tx-sender u5)
+(define-map on-hold principal bool)
+(define-public (hold) (ok (map-set on-hold tx-sender true)))
+(define-public (release) (ok (map-delete on-hold tx-sender)))
+(define-public (put-in (amount uint)) (begin (asserts! (< amount u100) (err u3)) (ok (map-insert paid tx-sender amount))))
+(define-map pairs { a: uint, b: uint } bool)
+(define-data-var paired uint u0)
+(define-public (pair (a uint) (b uint)) (begin (asserts! (map-insert pairs { a: a, b: b } true) (err u4)) (ok (var-set paired (+ (var-get paired) u1)))))

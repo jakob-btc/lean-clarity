@@ -9,7 +9,7 @@ rm -rf "$at"; mkdir -p "$at"
 scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   clarity() { lake env .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
   jobs=()
-  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped; do
+  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do
     out=$at/$(basename $d); mkdir -p $out
     # Lean gives up on `alone`, but only after five minutes
     proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof=()
@@ -32,8 +32,8 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
-for name, least in (("answers", {"proved": 47, "broken": 69}), ("all", {})):
-    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
+for name, least in (("answers", {"proved": 56, "broken": 79}), ("all", {})):
+    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped", "sums") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
     if name == "answers":
@@ -48,6 +48,6 @@ for name, least in (("answers", {"proved": 47, "broken": 69}), ("all", {})):
         if count[a] < n: print(f"fewer than {n} are {a}"); bad = 1
 sys.exit(bad)
 PY
-for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped; do
+for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do
   scripts/node.sh node harness/prove.mjs harness/$d "$at/$(basename $d)/answers.json"
 done

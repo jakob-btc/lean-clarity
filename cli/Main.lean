@@ -251,7 +251,8 @@ def start (w : World) : State :=
 /-- Write the proof for these properties and helpers into a folder, and have Lean check it. `texts` are the contracts as they were read, with their tests. -/
 def confirm (dir : String) (world : World) (texts : List (Principal × Nat × String)) (proved : List Prove.Property) (helpers : List Prove.Helper) : IO Confirmed := do
   let mut hs : List Prove.Helper := []
-  for h in helpers do unless hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
+  -- to Lean, a `sum-of-` is what the source says
+  for h in helpers do unless Prove.asksSum world h.self h.fn.body || hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
   let mut files : List Write.File := []
   let mut again : World := []
   for c in Prove.inOrder world do
@@ -322,7 +323,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let text (v : Value) : String := Show.value names v
   let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
-  let asked := proved.filter fun q => !q.isTest && (o.only.isEmpty || o.only.any fun f => f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}")
+  let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any fun f => f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}")
   let checked : Option Confirmed ← match o.proof with
     | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
@@ -332,7 +333,9 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
       let a := (told.find? (·.1.name = q.name)).map (·.2)
       .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
-            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ if !q.isTest then [] else
+            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ (match b.sums world q with
+              | [] => []
+              | l => [("sums", .arr (l.map fun (x, all) => .mkObj [("name", .str x.name), ("contract", .str x.self.text), ("of", .str x.called), ("args", .arr (all.map fun args => .arr (args.map (.str <| text ·)).toArray).toArray)]).toArray)]) ++ if !q.isTest then [] else
               [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
@@ -347,6 +350,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
       IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
       if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
+      for (x, all) in b.sums world q do IO.println s!"    where ({x.name}) adds up {if all.isEmpty then "nothing" else ", ".intercalate ((all.take 12).map fun args => Show.paren (x.called :: args.map text))}{if 12 < all.length then " and others" else ""}"
     | none, some .proved =>
       let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
       IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if hs.isEmpty then "" else ", with the help of"}"

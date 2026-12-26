@@ -97,6 +97,7 @@ partial def term (y : Names) (t : T) (top : Bool := false) : String :=
   | .read p o n, _ =>
     let s := if bare o then " ".intercalate (op y p o) else paren (op y p o ++ as ())
     if n = 0 then s else s!"(after#{n} {s})"
+  | .sum _ f _ n, _ => if n = 0 then paren [f] else s!"(after#{n} {paren [f]})"
   | .op .not, [a] => fact y a false
   | .op .lt, _ | .op .le, _ | .op .isEq, _ | .op .isSome, _ | .op .isOk, _ => fact y t true
   | .op o, _ => if bare o then " ".intercalate (op y (.standard 0) o) else paren (op y (.standard 0) o ++ as ())

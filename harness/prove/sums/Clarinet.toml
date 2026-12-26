@@ -1,0 +1,7 @@
+[contracts.vault]
+path = "vault.clar"
+clarity_version = 4
+
+[contracts.votes]
+path = "votes.clar"
+clarity_version = 4

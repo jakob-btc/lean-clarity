@@ -54,6 +54,7 @@ partial def turn (p : Principal) (t : T) : StateT Turn Option Expr := do
     let es ← as.mapM (turn p)
     modify ({ · with reads := true })
     return .op o es
+  | .sum q f _ _, _ => if q = p then modify ({ · with reads := true }); return .call f [] else failure
   | .op o, as => return .op o (← as.mapM (turn p))
   | .tuple ns, as => return .tuple ns (← as.mapM (turn p))
   | .ite, [a, b, c] => return .ite (← turn p a) (← turn p b) (← turn p c)
@@ -94,7 +95,7 @@ def other : String := "the-other"
 def partsOf (e : Expr) (t : Shape) : List (Expr × Shape) := (e, t) :: (fieldsOf t).map fun (n, t) => (opE (.get n) [e], t)
 
 /-- What may be true of the variables and maps in `cells`, going by their types. -/
-def shapes (c : Contract) (cells : List Cell) : List Helper := Id.run do
+def shapes (c : Contract) (cells : List Cell) (sums : List Sum := []) : List Helper := Id.run do
   let own (n : String) (f : Principal → String → Cell) := cells.contains (f c.id n)
   let vars := c.decls.vars.filter fun (n, _) => own n .var
   let maps := c.decls.maps.filter fun (n, _) => own n .map
@@ -108,6 +109,8 @@ def shapes (c : Contract) (cells : List Cell) : List Helper := Id.run do
       out := out ++ [put [] (opE .isEq [x, .lit v])]
   for a in numbers do for b in numbers do
     if reprStr a ≠ reprStr b then out := out ++ [put [] (opE .le [a, b])]
+  for s in sums do if s.self = c.id then for a in numbers do
+    out := out ++ [put [] (opE .le [.call s.name [], a]), put [] (opE .isEq [.call s.name [], a])]
   let key (k : Shape) : List (String × Shape) × Expr := match fieldsOf k with
     | [] => ([("any-key", k)], .var "any-key")
     | fs => (fs.map fun f => (s!"any-{f.1}", f.2), .tuple (fs.map (·.1)) (fs.map fun f => .var s!"any-{f.1}"))
@@ -137,7 +140,7 @@ def shapes (c : Contract) (cells : List Cell) : List Helper := Id.run do
 
 /-- What these properties are about, and what is written along with it. -/
 def around (w : World) (qs : List Property) : List Cell :=
-  let cells := (qs.flatMap fun q => (reached w 2000 [(q.self, q.called)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD []).eraseDups
+  let cells := (qs.flatMap (·.sums.flatMap (·.cells)) ++ qs.flatMap fun q => (reached w 2000 [(q.self, q.called)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD []).eraseDups
   let more := w.flatMap fun c => c.fns.flatMap fun (n, f) =>
     let ws := loopCells w c.id n
     if f.kind = .pub && ws.any cells.contains then ws ++ (reached w 2000 [(c.id, n)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD [] else []
@@ -167,8 +170,8 @@ def help (w : World) (broken : List String) (rest : List Property) (goal : Prope
   for round in [0:12] do
     -- the few that the failure points at come first, for as long as they help
     let new := failed.flatMap (fun l => w.filterMap fun c => never c.id l) ++ if !shaped then [] else
-      let seen := (((about w goal).map (·.cells)).getD [] ++ ((failed.flatMap (subterms ·.1)).filterMap readOf).map (·.1)).eraseDups
-      (w.flatMap fun c => shapes c seen)
+      let seen := (((about w goal).map (·.cells)).getD [] ++ (failed.flatMap (subterms ·.1)).flatMap readCells).eraseDups
+      (w.flatMap fun c => shapes c seen goal.sums)
     let mut fresh : List Helper := []
     for h in new do
       let id := reprStr (h.self, h.fn)
@@ -197,16 +200,18 @@ def help (w : World) (broken : List String) (rest : List Property) (goal : Prope
     let had := sure
     let before := kept.length
     kept := all.zipIdx.filterMap fun (h, i) => if had.contains i then some h else none
+    -- now none of them is a guess: each is proved like any property of the project, or this doesn't count
+    let enough (hs : List Helper) : Bool :=
+      let told := prove (World.with_ w hs) skip
+      told.any (·.1.name = goal.name) && told.all fun (q, a) => !(q.isHelper || q.name = goal.name) || a matches .proved
     let answer : Option Answer := (told.find? (·.1.name = goal.name)).map (·.2)
     match answer with
     | some .proved =>
-      -- now none of them is a guess: each is proved like any property of the project, or this doesn't count
-      let enough (hs : List Helper) : Bool :=
-        let told := prove (World.with_ w hs) skip
-        told.any (·.1.name = goal.name) && told.all fun (q, a) => !(q.isHelper || q.name = goal.name) || a matches .proved
       let few := fewest enough [] kept true
       return if enough few then some few else if enough kept then some kept else none
     | some (.open_ _ m) =>
+      -- with many at once it may only have taken too long
+      if before < kept.length && 1 < kept.length then if let some h := kept.find? (enough [·]) then return some [h]
       failed := m
       if kept.length = before then if shaped then break else shaped := true
     | none => return none

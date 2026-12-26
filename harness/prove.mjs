@@ -62,7 +62,8 @@ sources.forEach(add);
 const here = (u) => sources.some((d) => is(d, u)) || /^S[PMTN]0{10,}/.test(u);
 const lacks = [...new Set(sources.flatMap((c) => names(c)))].filter((u) => !here(u));
 if (lacks.length) log(`not in the project: ${lacks.join(", ")}`);
-for (const a of answers.filter((a) => a.answer === "broken")) {
+/** `totals` are the sums that stand behind the `sum-of-` functions, once they are known: a second run then has them in the source. */
+async function check(a, totals = {}) {
   const { sim } = await start();
   const steps = [];
   try {
@@ -70,7 +71,9 @@ for (const a of answers.filter((a) => a.answer === "broken")) {
     for (const c of contracts) {
       const [address, name] = c.name.includes(".") ? c.name.split(".") : [sim.deployer, c.name];
       // what `any-call` stands for
-      const src = a.test?.any && `${address}.${name}` === a.contract ? c.src.replace(/\(define-private\s+\(any-call\)\s+true\s*\)/, () => `(define-private (any-call) (is-ok ${a.test.any}))`) : c.src;
+      let src = a.test?.any && `${address}.${name}` === a.contract ? c.src.replace(/\(define-private\s+\(any-call\)\s+true\s*\)/, () => `(define-private (any-call) (is-ok ${a.test.any}))`) : c.src;
+      for (const [s, total] of Object.entries(totals)) if (s.startsWith(`${address}.${name} `))
+        src = src.replace(new RegExp(`(\\(define-(?:private|read-only)\\s+\\(${s.split(" ")[1]}\\)\\s+)u0\\s*\\)`), (_, head) => `${head}${total > 2n ** 128n - 1n ? "(/ u1 u0)" : `u${total}`})`);
       if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, src, { clarityVersion: c.version }, address);
     }
     // a contract that isn't in the project makes its calls as itself
@@ -88,6 +91,11 @@ for (const a of answers.filter((a) => a.answer === "broken")) {
       steps.push(`${c.fn}: ${show(r.result)}`);
       if (r.result.type !== "ok") throw new Error("a call fails");
     }
+    if (a.sums && !Object.keys(totals).length) {
+      const one = (s, args) => { try { return sim.callReadOnlyFn(s.contract, s.of, args, a.accounts[0]); } catch { return sim.callPrivateFn(s.contract, s.of, args, a.accounts[0]); } };
+      for (const s of a.sums) totals[`${s.contract} ${s.name}`] = s.args.reduce((n, args) => n + BigInt(one(s, args.map(parse)).result.value), 0n);
+      return await check(a, totals);
+    }
     let end;
     if (a.test && sim.blockHeight < a.test.height - 1) sim.mineEmptyBlocks(a.test.height - 1 - sim.blockHeight);
     try {
@@ -102,4 +110,5 @@ for (const a of answers.filter((a) => a.answer === "broken")) {
     log(`${agrees ? "broken on the VM, too" : "NOT BROKEN"}: ${a.property} is ${end} after ${steps.join(", ") || "deployment"}`);
   } catch (e) { wrong++; log(`NOT CONFIRMED: ${a.property}: ${String(e?.message ?? e).slice(0, 300)} after ${steps.join(", ")}`); }
 }
+for (const a of answers.filter((a) => a.answer === "broken")) await check(a);
 process.exit(wrong ? 1 : 0);

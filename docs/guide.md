@@ -140,8 +140,31 @@ Names that start with `any-` stand for any value. The search ends after two minu
 helper yourself, as another `invariant-`.
 
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
-[takes some things for granted](model.md#what-clarity-prove-takes-for-granted). You can [have Lean check it](#have-lean-check-the-answer). A property about the sum of a map, such as "the vault can pay everyone",
-can't be written this way. With several properties, each may rely on the others that are proved.
+[takes some things for granted](model.md#what-clarity-prove-takes-for-granted). You can [have Lean check it](#have-lean-check-the-answer). With several properties, each may rely on the others that are proved.
+
+### Sums over a map
+
+"The vault can pay everyone" is about the sum of all claims, but Clarity can't go through a map. So write a function for one entry, and one
+named `sum-of-` and its name, exactly as here:
+
+```clarity
+(define-read-only (claim-of (id uint)) (default-to u0 (get amount (map-get? claims id))))
+(define-private (sum-of-claim-of) u0)
+
+(define-read-only (invariant-pays-everyone)
+  (<= (sum-of-claim-of) (unwrap-panic (contract-call? .coin get-balance current-contract))))
+```
+
+For `clarity prove`, `(sum-of-claim-of)` is then the sum of `claim-of` over all ids. To count entries, return `u1` for each that is there. The function
+for one entry
+
+- returns an unsigned number, never aborts, and is `u0` where there is no entry;
+- reads only maps of its own contract, and depends on nothing else but its arguments;
+- uses all its arguments in the key of each map that it reads, as they are.
+
+Otherwise the answer is "don't know", and says why. If a sum is larger than any number in Clarity, asking for it aborts, so the property is broken.
+Only `invariant-` properties can use sums. Everywhere else, such as in Rendezvous, `sum-of-claim-of` is just `u0`. Lean doesn't check these
+properties yet.
 
 ### Have Lean check the answer
 
@@ -163,7 +186,7 @@ whose files are replaced.
 
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
-confirmation. Properties that start with `test-` aren't written for Lean yet.
+confirmation. Properties that start with `test-`, and those about sums, aren't written for Lean yet.
 
 Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It
 leaves out the others that they may rely on, so name those, too.
