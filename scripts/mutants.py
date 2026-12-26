@@ -10,8 +10,8 @@ import os, pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE = (
-    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore"))
+EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE, PROVE = (
+    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore", "Prove"))
 
 BANK, COIN, OWNED, SPLIT, MARKET = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market"))
 
@@ -223,6 +223,22 @@ EXPLORING = [
     ("explore: a remainder is one too low", ".add { const := 1 } (-1)]", ".add { const := 2 } (-1)]", "| some .uint, .op .mod"),
 ]
 
+# These must make `clarity prove` call a property proved that is false.
+PROVING = [
+    ("prove: a property holds after an outside call though it didn't before", "for k in s.known do", "for k in ([] : List Known) do", "def settled"),
+    ("prove: a round of a loop needn't keep the properties", "parts := parts ++ needs.filter (!parts.contains ·)", "parts := parts", "def settled"),
+    ("prove: nobody calls back for the contract itself", "if own then s.entries.map ({ · with sender := step.sender }) else []", "[]", "def settled"),
+    ("prove: the deployment isn't looked at", "if mine.isEmpty then return {}", "return {}", "def deployed"),
+    ("prove: time stands still", "let mut out := later s", "let mut out : Verdict := {}", "def prove"),
+    ("prove: a property that aborts is fine", "| .val t => [(t, false)] | _ => []", "| .val t => [(t, false)] | _ => [(no, true)]", "def holds"),
+    ("prove: nobody has all of a token", "out := { terms := (supply, 1) :: group.map (·, -1) }", "out := { terms := (supply, 1) :: group.map (·, -1), const := -1 }", "def limits"),
+    ("prove: only one side of a choice is tried", "match ← model ((c, true) :: done) with", "match ← model ((c, false) :: done) with", "partial def model"),
+    ("prove: no function is looked at twice for what it needs", "if writes.all (!cells.contains ·) && changesOnly w p n writes then none", "if writes.length ≤ 1 then none", "def prove"),
+    ("prove: a failed way counts as never taken", "if e matches .abort _ then continue", "if e matches .abort _ | .val _ then continue", "def keepsWith"),
+    ("prove: a number that isn't zero is at least two", "[(linear a).add { const := 1 } (-1)]", "[(linear a).add { const := 2 } (-1)]", "def numbersClash"),
+    ("prove: what may be missing is there", "| .op .isSome, [m], false => [(l.1, no), (m, lit .none)]", "| .op .isSome, [m], false => [(l.1, no), (m, opT .mkSome [innerT m]), (yes, no)]", "def rules"),
+]
+
 
 def planted(folder, file, old, new, anchor):
     text = (folder / file).read_text()
@@ -248,6 +264,8 @@ def run(kind, name, file, old, new, anchor, folder, target):
         elif kind == "explore":
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
+        elif kind == "prove":
+            cmd = "lake build clarity >/dev/null && .lake/build/bin/clarity prove --runs 0 harness/prove/Clarinet.toml | grep '^✓ invariant-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
@@ -260,18 +278,21 @@ def run(kind, name, file, old, new, anchor, folder, target):
         elif kind == "explore":
             where = [l.split(": ", 1)[1][:90] for l in out.splitlines() if l.startswith("  S")][:1]
             planted_ok = bool(where)
+        elif kind == "prove":
+            where = [l for l in out.splitlines() if l.startswith("✓")][:1]
+            planted_ok = bool(where)
         else:
             where = [l for l in out.splitlines() if "mismatches" in l and " 0 mismatches" not in l][:1]
             # A broken build or a crash is not a caught bug either: a comparison must have found a difference, or a broken
             # parser must have refused a contract.
             planted_ok = bool(where) or file == PARSE and "can't replay" in out
-        return name, r.returncode != 0 or kind == "explore" and bool(where), planted_ok, ", ".join(where) or out.strip()[-200:]
+        return name, bool(where) if kind == "prove" else r.returncode != 0 or kind == "explore" and bool(where), planted_ok, ", ".join(where) or out.strip()[-200:]
 
 
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [("explore" if f == EXPLORE else "replay", n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [({EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:
@@ -289,4 +310,4 @@ def main(proofs, replays=(), folder=".", target="Examples"):
 
 if __name__ == "__main__":
     main(CONTRACT + CONTROLS, ((EVAL, MODEL), (BUILTINS, BUILTIN), (PARSE, PARSER), (CHECK, CHECKER),
-                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING), (EXPLORE, EXPLORING)))
+                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING), (EXPLORE, EXPLORING), (PROVE, PROVING)))

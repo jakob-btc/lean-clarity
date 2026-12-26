@@ -1,0 +1,86 @@
+// Makes the calls with which `clarity prove --json` breaks a property on the official VM, and asks the property there.
+// usage: node harness/prove.mjs <folder with Clarinet.toml> <answers.json>
+import { Cl } from "@stacks/transactions";
+import fs from "fs";
+import { start } from "./sim.mjs";
+
+const show = (v) => Cl.prettyPrint(v);
+/** Read a value as `clarity prove --json` writes it. The library's own parser takes no large numbers and no escapes. */
+function parse(text) {
+  const tokens = text.match(/u?"(?:[^"\\]|\\.)*"|'[\w.-]+|[(){}:]|[^\s(){}:,]+/g);
+  const next = () => {
+    const t = tokens.shift();
+    if (t === "{") {
+      const fields = {};
+      while (tokens[0] !== "}") { const name = tokens.shift(); tokens.shift(); fields[name] = next(); }
+      tokens.shift();
+      return Cl.tuple(fields);
+    }
+    if (t === "(") {
+      const kind = tokens.shift(), all = [];
+      while (tokens[0] !== ")") all.push(next());
+      tokens.shift();
+      return kind === "list" ? Cl.list(all) : { some: Cl.some, ok: Cl.ok, err: Cl.error }[kind](all[0]);
+    }
+    if (t[0] === "'") return Cl.principal(t.slice(1));
+    if (t[0] === '"') return Cl.stringAscii(JSON.parse(t));
+    if (t.startsWith('u"')) return Cl.stringUtf8(JSON.parse(t.slice(1)));
+    if (t.startsWith("0x")) return Cl.bufferFromHex(t.slice(2));
+    if (t === "none") return Cl.none();
+    if (t === "true" || t === "false") return Cl.bool(t === "true");
+    return t[0] === "u" ? Cl.uint(BigInt(t.slice(1))) : Cl.int(BigInt(t));
+  };
+  return next();
+}
+const log = (s) => process.stdout.write(s + "\n"); // the simulator silences the console
+let wrong = 0;
+const [dir, file] = process.argv.slice(2);
+const answers = JSON.parse(fs.readFileSync(file, "utf8"));
+const sources = [...fs.readFileSync(`${dir}/Clarinet.toml`, "utf8").matchAll(/\[contracts\."?([^\]"]+)"?\]\s*path\s*=\s*"([^"]+)"\s*clarity_version\s*=\s*(\d)/g)].map(([, name, file, version]) => {
+  const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : ""), at = `${dir}/${file}`;
+  return { name, version: Number(version), src: `${read(at)}\n${read(at.replace(/\.clar$/, ".tests.clar"))}` };
+});
+// each after those that it uses
+const contracts = [];
+const add = (c) => {
+  if (contracts.includes(c)) return;
+  const uses = [...c.src.replace(/;;.*/g, "").matchAll(/(?:contract-call\?|use-trait\s+[\w-]+|impl-trait)\s+['.]([\w.-]+)/g)].map((m) => m[1]);
+  for (const d of sources) if (d !== c && uses.some((u) => u === d.name || d.name.endsWith(`.${u}`))) add(d);
+  contracts.push(c);
+};
+sources.forEach(add);
+for (const a of answers.filter((a) => a.answer === "broken")) {
+  const { sim } = await start();
+  const steps = [];
+  try {
+    sim.setEpoch("3.3");
+    for (const c of contracts) {
+      const [address, name] = c.name.includes(".") ? c.name.split(".") : [sim.deployer, c.name];
+      if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, c.src, { clarityVersion: c.version }, address);
+    }
+    // a contract that isn't in the project makes its calls as itself
+    for (const who of new Set(a.calls.map((c) => c.sender).filter((s) => s.includes(".")))) {
+      const [address, name] = who.split(".");
+      sim.deployContract(name, a.calls.map((c, i) => (c.sender === who ? `(define-public (go-${i}) (as-contract (contract-call? '${c.contract} ${c.fn} ${c.args.join(" ")})))` : "")).join("\n"), { clarityVersion: 3 }, address);
+    }
+    sim.setEpoch("4.1");
+    // as in the model: the accounts have STX, and the first one asks
+    for (const who of a.accounts) sim.transferSTX(1000000n, who, sim.deployer);
+    const [some] = sim.getAccounts().values();
+    for (const [i, c] of a.calls.entries()) {
+      if (sim.blockHeight < c.height - 1) sim.mineEmptyBlocks(c.height - 1 - sim.blockHeight);
+      const r = c.sender.includes(".") ? sim.callPublicFn(c.sender, `go-${i}`, [], some) : sim.callPublicFn(c.contract, c.fn, c.args.map(parse), c.sender);
+      steps.push(`${c.fn}: ${show(r.result)}`);
+      if (r.result.type !== "ok") throw new Error("a call fails");
+    }
+    let end;
+    try { end = show(sim.callReadOnlyFn(a.contract, a.property, a.args.map(parse), a.accounts[0]).result); } catch (e) {
+      if (!/runtime error|Runtime/i.test(String(e?.message ?? e))) throw e;
+      end = "aborted";
+    }
+    const agrees = end !== "true";
+    if (!agrees) wrong++;
+    log(`${agrees ? "broken on the VM, too" : "NOT BROKEN"}: ${a.property} is ${end} after ${steps.join(", ") || "deployment"}`);
+  } catch (e) { wrong++; log(`NOT CONFIRMED: ${a.property}: ${String(e?.message ?? e).slice(0, 300)} after ${steps.join(", ")}`); }
+}
+process.exit(wrong ? 1 : 0);

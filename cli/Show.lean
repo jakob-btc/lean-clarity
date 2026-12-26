@@ -15,6 +15,8 @@ structure Names where
   self : Principal
   /-- Terms with a name of their own. -/
   given : List (T × String) := []
+  /-- Write every number out, as a source needs it. -/
+  exact : Bool := false
 
 def pad (n : Nat) (s : String) : String := s.pushn ' ' (n - s.length)
 def paren (l : List String) : String := s!"({" ".intercalate l})"
@@ -27,8 +29,8 @@ def principal (y : Names) (p : Principal) : String := if p = y.self then "curren
   if s = p.text then s!"'{s}" else s!".{s}"
 
 partial def value (y : Names) : Value → String
-  | .uint n => if n = maxUint then "max-uint" else s!"u{n}"
-  | .int i => if i = maxInt then "max-int" else if i = minInt then "min-int" else toString i
+  | .uint n => if n = maxUint && !y.exact then "max-uint" else s!"u{n}"
+  | .int i => if y.exact then toString i else if i = maxInt then "max-int" else if i = minInt then "min-int" else toString i
   | .bool b => toString b
   | .principal p => principal y p
   | .buff bs => "0x" ++ String.ofList (bs.flatMap fun b => [Nat.digitChar (b / 16), Nat.digitChar (b % 16)])
@@ -165,7 +167,7 @@ def writes (y : Names) (o : Outcome) : List String :=
         | _, _ => none
       ((c, k) :: seen.1, seen.2.1, s?.toList ++ seen.2.2)
     | .blur _ cs => (seen.1, cs ++ seen.2.1, seen.2.2)
-    | .unseen _ => seen
+    | .unseen _ | .start _ => seen
   (last.foldl step ([], [], [])).2.2
 
 def conditions (y : Names) (fs : List Fact) : List String := fs.map fun f => fact y f.t f.holds

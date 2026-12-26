@@ -1,0 +1,11 @@
+[contracts.traps]
+path = "traps.clar"
+clarity_version = 4
+
+[contracts.bank]
+path = "../../Examples/bank.clar"
+clarity_version = 4
+
+[contracts.coin]
+path = "../../Examples/coin.clar"
+clarity_version = 4

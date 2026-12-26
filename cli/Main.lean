@@ -1,3 +1,4 @@
+import Clarity.Break
 import Clarity.Report
 import Clarity.Parse
 import Show
@@ -24,16 +25,21 @@ structure Options where
   lean : Bool := false
   json : Bool := false
   explore : Bool := false
+  prove : Bool := false
+  runs : Option Nat := none
   /-- Only these functions, each as `contract.function` or by its name alone. -/
   only : List String := []
 
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
+       clarity prove   [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity --lean  [--deployer SP…] [--clarity 1-7] <Clarinet.toml | contract.clar …>
 
 check says which contracts the model can run, and for each public function who can call it, whose tokens and STX it can move,
 which settings it can choose, and everything it could change.
 explore says how each function can end: the results, when each comes about, what is then written and moved, and what aborts.
+prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
+whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
   --function   only this one, as contract.function or by its name alone; this can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
@@ -51,6 +57,10 @@ partial def options (o : Options) : List String → Except String Options
   | "--function" :: f :: rest => options { o with only := o.only ++ [f] } rest
   | "check" :: rest => options o rest
   | "explore" :: rest => options { o with explore := true } rest
+  | "--runs" :: n :: rest => match n.toNat? with
+    | some n => options { o with runs := some n } rest
+    | none => .error usage
+  | "prove" :: rest => options { o with prove := true } rest
   | f :: rest => if f.startsWith "-" then .error usage else options { o with files := f :: o.files } rest
 
 def unquote (s : String) : String := (s.replace "\"" "").replace "'" ""
@@ -209,6 +219,43 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
   if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
   return if results.all (·.2.toOption.isSome) then 0 else 1
 
+/-- Exits with 1 if a property is broken. -/
+def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
+  let all := Prove.properties world
+  if all.isEmpty then IO.eprintln "no properties found"; return 2
+  -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
+  let first := Prove.search world all 1 (o.runs.getD 500)
+  let told := Prove.prove world (if o.runs.isSome then [] else first.map (·.1))
+  let left := told.filterMap fun (q, a) => match a with | .proved => none | .open_ .. => if (first.lookup q.name).isSome then none else some q
+  let broken := first ++ if o.runs.isSome then [] else Prove.search world left 2 5000
+  let short : Style := { world, self := .standard 0 }
+  let names : Show.Names := { short := if o.json then Principal.text else short.short, self := .standard 0, exact := o.json }
+  let text (v : Value) : String := Show.value names v
+  let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
+  if o.json then
+    IO.println (Lean.Json.arr (all.map fun q =>
+      let a := (told.find? (·.1.name = q.name)).map (·.2)
+      .mkObj <| [("property", .str q.name), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
+        | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
+            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)]
+        | none, some .proved => [("answer", .str "proved")]
+        | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
+        | none, none => [("answer", .str "unknown")]).toArray).pretty
+  else for q in all do
+    match broken.lookup q.name, (told.find? (·.1.name = q.name)).map (·.2) with
+    | some b, _ =>
+      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if b.calls.isEmpty then "right after deployment" else "after"}"
+      for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
+    | none, some .proved => IO.println s!"✓ {q.name} is proved"
+    | none, some (.open_ at_ m) =>
+      IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
+      for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(s.startsWith "(not (is-eq tx-sender " || s.startsWith "(not (is-eq contract-caller ")).take 12 do IO.println s!"    {l}"
+    | none, none => pure ()
+  if !o.json && told.any fun (q, a) => (a matches .proved) && (broken.lookup q.name).isNone then
+    IO.println "Proved by a program that isn't itself proven, for what docs/model.md takes for granted."
+  for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
+  return if !wrong.isEmpty then 3 else if failed || !broken.isEmpty then 1 else 0
+
 def main (args : List String) : IO UInt32 := do
   let fail (e : String) : IO UInt32 := do IO.eprintln e; return 2
   let o ← match options {} args with
@@ -227,9 +274,17 @@ def main (args : List String) : IO UInt32 := do
   let mut loaded : List (Source × Except String Contract) := []
   for s in kept do
     let src ← try IO.FS.readFile s.path catch e => return ← fail e.toString
+    -- the properties are beside the contract, and become a part of it
+    let beside : System.FilePath := (s.path.dropEnd 5).toString ++ ".tests.clar"
+    let tests ← if o.prove && (← beside.pathExists) then IO.FS.readFile beside else pure ""
     let result := do
       let some v := s.version <|> o.version | throw "which Clarity version? Give clarity_version in Clarinet.toml, or --clarity"
-      Parse.contract (← Parse.contractId (fullName s)) v src
+      let id ← Parse.contractId (fullName s)
+      let c ← Parse.contract id v src
+      if tests.isEmpty then return c
+      -- public functions for tests aren't deployed
+      let all ← Parse.contract id v (src ++ "\n" ++ tests)
+      return { all with fns := all.fns.filter fun (f, fd) => fd.kind != .pub || (lookup c.fns f).isSome }
     loaded := loaded ++ [({ s with version := s.version <|> o.version }, result)]
   let world := loaded.filterMap (·.2.toOption)
   let results := loaded.map fun (s, r) => (s, do let c ← r; c.check world; return c)
@@ -246,6 +301,9 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"clarity_world world := [{", ".intercalate names}]"
     return 0
   for (s, r) in results do if let (true, .error e) := (s.needed, r) then IO.eprintln s!"{s.path} can't be used, so calls to it aren't followed: {e}"
+  if o.prove then
+    for (s, r) in results do if let (false, .error e) := (s.needed, r) then IO.eprintln s!"✗ {s.name} ({s.path}): {e}"
+    return ← prove_ o (results.filterMap (·.2.toOption)) (results.any fun (s, r) => !s.needed && !r.toOption.isSome)
   if o.explore then return ← explore_ o world (results.filter (!·.1.needed))
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
   let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])

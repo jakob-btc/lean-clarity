@@ -27,7 +27,7 @@ that each is caught:
 scripts/mutants.py
 ```
 
-It plants bugs in `clarity explore`, too. It also takes the number of parallel jobs, and parts of the names of the bugs to plant.
+It plants bugs in `clarity explore` and `clarity prove`, too. It also takes the number of parallel jobs, and parts of the names of the bugs to plant.
 
 CI runs `check.sh` and the comparisons on every pull request, for the library and for hBTC. It doesn't run the planted bugs.
 
@@ -54,6 +54,13 @@ storage, unless something decides that it names as not followed. `compare.sh` an
 
 ```bash
 scripts/explore.sh
+```
+
+This checks `clarity prove` on properties whose answers are known. Many are false in ways that are easy to miss. None of these may be called
+proved, no true one may be called broken, and what is called broken must be so on the VM. `compare.sh` runs it, too.
+
+```bash
+scripts/prove.sh
 ```
 
 ## Layout

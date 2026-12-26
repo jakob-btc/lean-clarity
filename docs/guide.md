@@ -94,6 +94,41 @@ its own contract, for someone else; the lists of functions under `see also` hold
 
 Without `--function` it lists every public function. The option can be repeated, and then also takes read-only and private functions.
 
+## Try to prove a property without Lean
+
+**Experimental.** Write a property as a read-only function whose name starts with `invariant-`, as for the fuzzer Rendezvous. It must
+always return `true`, whatever its arguments. Put it in the contract, or beside `bank.clar` in `bank.tests.clar`:
+
+```clarity
+(define-read-only (invariant-covered)
+  (<= (var-get total) (unwrap-panic (contract-call? .coin get-balance current-contract))))
+
+(define-read-only (invariant-exact)
+  (is-eq (var-get total) (unwrap-panic (contract-call? .coin get-balance current-contract))))
+```
+
+```bash
+lake exe clarity prove Clarinet.toml
+```
+
+```text
+✓ invariant-covered is proved
+✗ invariant-exact is broken, after
+    (mint u1000000000000 .bank) of coin, sent by ST2CY5V39NHDPWSXMW9QDT3HC3GD6Q6XX4CFRK9AG
+Proved by a program that isn't itself proven, for what docs/model.md takes for granted.
+```
+
+There are three answers:
+
+- **Proved:** it holds after deployment, and every public function of the project keeps it, whoever calls it and with any arguments. So
+  does the passing of time. This also covers contracts outside the project that are called on the way and call back.
+- **Broken:** these calls lead to a state in which it isn't true. They come from trying short random runs in the model.
+- **Don't know:** neither worked. It names the function for which the proof failed, and the case.
+
+"Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
+[takes some things for granted](model.md#what-clarity-prove-takes-for-granted). A property about the sum of a map, such as "the vault can pay everyone",
+can't be written this way. With several properties, each may rely on the others that are proved.
+
 ## Set up
 
 [Install Lean](https://lean-lang.org/install/), copy this repository's `lean-toolchain` next to your contracts, and add a
