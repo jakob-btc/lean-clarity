@@ -272,6 +272,10 @@ PROVING = [
     ("sums: one entry may belong to two choices of arguments", "if !(mine.zip unknowns)", "if false && !(mine.zip unknowns)", "def Sum.of"),
     ("sums: what isn't there counts, too", "if (run [.start p]).1.any", "if false && (run [.start p]).1.any", "def Sum.of"),
     ("sums: an entry counts twice", ".ite same (.lit (.bool true))", ".ite (.lit (.bool false)) (.lit (.bool true))", "def lawsOf"),
+    ("sums: no two entries are more than a number", "(.op .le [at_ second, .op .sub [.call s.name [], at_ first]])", "(.op .le [.op .add [at_ first, at_ second], .call s.name []])", "def lawsOf"),
+    ("sums: the function for one entry may write", "if ends.any (!·.1.store.log.isEmpty) then", "if false then", "def Sum.of"),
+    ("sums: some keys belong to no arguments", "!= fd.types.map some then", "!= fd.types.map some && false then", "def Sum.of"),
+    ("sums: a sum of sums is zero", "if (reached w 2000 [(p, called)] []).any", "if false && (reached w 2000 [(p, called)] []).any", "def Sum.of"),
     ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testFails"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]

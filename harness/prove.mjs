@@ -73,7 +73,7 @@ async function check(a, totals = {}) {
       // what `any-call` stands for
       let src = a.test?.any && `${address}.${name}` === a.contract ? c.src.replace(/\(define-private\s+\(any-call\)\s+true\s*\)/, () => `(define-private (any-call) (is-ok ${a.test.any}))`) : c.src;
       for (const [s, total] of Object.entries(totals)) if (s.startsWith(`${address}.${name} `))
-        src = src.replace(new RegExp(`(\\(define-(?:private|read-only)\\s+\\(${s.split(" ")[1]}\\)\\s+)u0\\s*\\)`), (_, head) => `${head}${total > 2n ** 128n - 1n ? "(/ u1 u0)" : `u${total}`})`);
+        src = src.replace(new RegExp(`(\\(define-(?:private|read-only)\\s+\\(${s.split(" ")[1].replace(/[^\w-]/g, "\\$&")}\\)\\s+)u0\\s*\\)`), (_, head) => `${head}${total > 2n ** 128n - 1n ? "(/ u1 u0)" : `u${total}`})`);
       if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, src, { clarityVersion: c.version }, address);
     }
     // a contract that isn't in the project makes its calls as itself

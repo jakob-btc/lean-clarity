@@ -160,7 +160,8 @@ for one entry
 
 - returns an unsigned number, never aborts, and is `u0` where there is no entry;
 - reads only maps of its own contract, and depends on nothing else but its arguments;
-- uses all its arguments in the key of each map that it reads, as they are.
+- uses all its arguments in the key of each map that it reads, as they are and with the types that the key has;
+- doesn't write, or use another sum.
 
 Otherwise the answer is "don't know", and says why. If a sum is larger than any number in Clarity, asking for it aborts, so the property is broken.
 Only `invariant-` properties can use sums. Everywhere else, such as in Rendezvous, `sum-of-claim-of` is just `u0`. Lean doesn't check these

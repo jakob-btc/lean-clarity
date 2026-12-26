@@ -40,3 +40,24 @@
 (define-read-only (is-free (seat uint)) (if (is-some (map-get? seats seat)) u0 u1))
 (define-private (sum-of-is-free) u0)
 (define-read-only (invariant-false-none-free) (<= (sum-of-is-free) u0))
+;; two entries can be more than a number holds
+(define-read-only (invariant-false-both-heavy) (or (not (var-get both-heavy)) (< (sum-of-weight-of) u0)))
+;; the function for one entry may not write
+(define-private (take (id uint)) (let ((n (default-to u0 (map-get? stock id)))) (map-delete stock id) n))
+(define-private (sum-of-take) u0)
+(define-read-only (invariant-true-taken) (is-eq (var-get stocked) (sum-of-take)))
+(define-read-only (invariant-false-none-has-most) (not (var-get one-has-most)))
+;; it takes only some of the keys
+(define-read-only (code-of (k (buff 1))) (default-to u0 (map-get? codes k)))
+(define-private (sum-of-code-of) u0)
+(define-read-only (invariant-false-short-codes) (is-eq (var-get coded) (sum-of-code-of)))
+;; a sum of sums
+(define-read-only (stock-of (id uint)) (default-to u0 (map-get? stock id)))
+(define-private (sum-of-stock-of) u0)
+(define-read-only (all-for-each (id uint)) (if (is-some (map-get? stock id)) (sum-of-stock-of) u0))
+(define-private (sum-of-all-for-each) u0)
+(define-read-only (invariant-false-sum-of-sums) (is-eq (sum-of-all-for-each) u0))
+;; written in another way, it isn't a sum
+(define-private (sum-of-vote-of) (+ u0 u0))
+(define-read-only (vote-of (who principal)) (default-to u0 (map-get? weights who)))
+(define-read-only (invariant-false-not-quite) (is-eq (sum-of-vote-of) u0))

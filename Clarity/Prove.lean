@@ -319,14 +319,19 @@ def budget : Nat := 100000
 /-- `sum-of-f` has no arguments and is just `u0`, which it would be for the VM. Then it stands for the sum of `f` over all arguments. -/
 def isSum (n : String) (f : FnDef) : Bool := n.startsWith "sum-of-" && f.kind != .pub && f.params.isEmpty && f.body matches .lit (.uint 0)
 
+def summedBy (name : String) : String := (name.drop "sum-of-".length).toString
+
 /-- What `sum-of-f` stands for. This makes sure that it is a sum of finitely many entries, and that each write changes only one of them. -/
 def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
-  let called := (name.drop "sum-of-".length).toString
+  let called := summedBy name
+  unless (w.find p name).any (isSum name) do throw s!"{name} has to be exactly (define-private ({name}) u0)"
   let some fd := w.find p called | throw s!"{name} needs a function {called}"
   if fd.kind = .pub || fd.params.isEmpty then throw s!"{called} has to be a read-only or private function with at least one argument"
   let unknowns := (fd.params.zip fd.types).map fun (n, t) => app (.input s!"{name} {n}") [] (some (match t with | .trait _ => .principal | t => t))
   let run (log : List Entry) := (Explore.run { w, self := p, sender, caller, env := fd.params.zip unknowns } fd.body { store := { log } }).run { fuel := budget }
   let (ends, g) := run []
+  if (reached w 2000 [(p, called)] []).any fun (q, n) => (w.find q n).any (isSum n) then throw s!"{called} may not use a sum itself"
+  if ends.any (!·.1.store.log.isEmpty) then throw s!"{called} may not change anything"
   if g.cut || !g.gaps.isEmpty || !g.steps.isEmpty || !g.long.isEmpty then throw s!"{called} can't be followed"
   if ends.any (·.2 matches .abort _) then throw s!"{called} may abort"
   let values := ends.filterMap fun | (_, .val t) | (_, .ret t) => some t | _ => none
@@ -334,7 +339,7 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
   let terms := (ends.flatMap (·.1.facts.map (·.t)) ++ values).foldl (fun l t => subterms t l) []
   let mut keys : List (Cell × T) := []
   for t in terms do match t.head, t.args with
-    | .read q (.mapGet m _) 0, [k] => 
+    | .read q (.mapGet m _) 0, [k] =>
       if q ≠ p then throw s!"{called} may only read maps of its own contract"
       unless keys.any (fun x => x.1 = .map q m && x.2 == k) do keys := keys ++ [(.map q m, k)]
     | .read .., _ => throw s!"{called} may only read maps"
@@ -345,24 +350,26 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
   let s : Sum := { self := p, name, called, fn := fd, unknowns, keys }
   for (c, k) in keys do
     let some mine := s.touched c k | throw s!"{called} has to use all its arguments, as they are, in the key of each map"
-    -- another key of the same map must belong to the same arguments
+    -- another key of the same map must belong to the same arguments, and every key to some
     let any := app (.input "any entry") [] (match w.contract p, c with | some c', .map _ m => ((c'.decls.maps.find? (·.1 = m)).map (·.2.1)) | _, _ => none)
-    if !(mine.zip unknowns).all (fun (a, b) => a == b) || keys.any (fun (c', k') => c' = c && ((solve unknowns k any).map (·.map (·.2))) != ((solve unknowns k' any).map (·.map (·.2)))) then
-      throw s!"{called} may read a map only for one key"
+    if !(mine.zip unknowns).all (fun (a, b) => a == b) then throw s!"{called} may read a map only for one key"
+    if ((s.touched c any).getD []).map (·.type) != fd.types.map some then throw s!"the arguments of {called} need the same types as in the key of each map"
   -- without entries there must be nothing to add up
   if (run [.start p]).1.any fun | (_, .val t) | (_, .ret t) => t.val != some (.uint 0) | _ => true then throw s!"{called} has to be u0 where there is no entry"
   return s
 
 /-- The sums that a function may ask for. -/
 def sumsIn (w : World) (p : Principal) (f : String) : List (Except String Sum) :=
-  (reached w 2000 [(p, f)] []).filterMap fun (q, n) => if (w.find q n).any (isSum n) then some (Sum.of w q n) else none
+  (reached w 2000 [(p, f)] []).filterMap fun (q, n) =>
+    -- one that is written differently was probably meant to be a sum
+    if n.startsWith "sum-of-" && (w.find q n).any fun f => isSum n f || f.params.isEmpty && (w.find q (summedBy n)).isSome then some (Sum.of w q n) else none
 
 /-- Does this code ask for a sum? -/
 def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w 2000 (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)
 
 def properties (w : World) : List Property :=
   -- most projects have none
-  let sums (p : Principal) (f : String) := if w.any fun c => c.fns.any fun (n, f) => isSum n f then sumsIn w p f else []
+  let sums (p : Principal) (f : String) := if w.any fun c => c.fns.any fun (n, _) => n.startsWith "sum-of-" then sumsIn w p f else []
   let all : List Property := w.flatMap fun c => c.fns.filterMap fun (n, f) =>
     if n.startsWith "invariant-" && f.kind = .readOnly || n.startsWith "test-" && f.kind = .priv then
       let found := sums c.id n
@@ -754,7 +761,7 @@ def about (w : World) (q : Property) : Option Known := Id.run do
   let reads := (subterms t).filterMap readOf
   return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := ((subterms t).flatMap readCells).eraseDups, needs := q.needs w }
 
-/-- No entry is more than the sum, and no two are together. -/
+/-- No entry is more than the sum, and no two are together. This may not add them up, since that can abort, and then the law would say that it doesn't. -/
 def lawsOf (w : World) (s : Sum) : List Known :=
   let first := s.fn.params
   let second := first.map ("other " ++ ·)
@@ -762,7 +769,7 @@ def lawsOf (w : World) (s : Sum) : List Known :=
   let law (n : String) (ps : List String) (types : List Shape) (body : Expr) := about w { self := s.self, called := s!"{n} law of {s.name}", sums := [s], law := true, fn := { kind := .readOnly, params := ps, types, body } }
   let same : Expr := .op .isEq [.tuple first (first.map .var), .tuple first (second.map .var)]
   (law "first" first s.fn.types (.op .le [at_ first, .call s.name []])).toList ++
-  ((law "second" (first ++ second) (s.fn.types ++ s.fn.types) (.ite same (.lit (.bool true)) (.op .le [.op .add [at_ first, at_ second], .call s.name []]))).map ({ · with pairs := true })).toList
+  ((law "second" (first ++ second) (s.fn.types ++ s.fn.types) (.ite same (.lit (.bool true)) (.op .le [at_ second, .op .sub [.call s.name [], at_ first]]))).map ({ · with pairs := true })).toList
 
 inductive Answer where
   | proved

@@ -1171,7 +1171,7 @@ partial def total (h : Here) (s : Sum) (log : List Entry) : M T := do
   | .start q :: rest => if q = s.self then return num 0 else total h s rest
   | .set c k _ :: rest =>
     if !s.cells.contains c then return ← total h s rest
-    let some args := k.bind (s.touched c) | gap s!"a write that {s.name} can't follow"; return app (.unknown 0 s.name) []
+    let some args := k.bind (s.touched c) | modify ({ · with cut := true }); return app (.unknown 0 s.name) []
     let (before, old, new) := (← total h s rest, ← entry h s args rest, ← entry h s args log)
     return if old == new then before else subT (addT before new) old
 
