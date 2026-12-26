@@ -1,5 +1,5 @@
 name = "lean-clarity"
-version = "0.3.0"
+version = "0.3.1"
 description = "Prove things about Clarity smart contracts in Lean 4"
 license = "Apache-2.0"
 licenseFiles = ["LICENSE", "NOTICE"]
