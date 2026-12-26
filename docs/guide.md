@@ -144,7 +144,7 @@ defaultTargets = ["Proofs"]
 [[require]]
 name = "lean-clarity"
 git = "https://github.com/jakob-btc/lean-clarity"
-rev = "v0.3.0" # a fixed version, since an update can break proofs
+rev = "v0.3.1" # a fixed version, since an update can break proofs
 
 # Rebuild the proofs when a contract changes.
 [[input_dir]]
