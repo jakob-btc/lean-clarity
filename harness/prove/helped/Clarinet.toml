@@ -1,0 +1,7 @@
+[contracts.fees]
+path = "fees.clar"
+clarity_version = 4
+
+[contracts.ids]
+path = "ids.clar"
+clarity_version = 4

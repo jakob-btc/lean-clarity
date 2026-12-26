@@ -114,6 +114,16 @@ partial def term (y : Names) (t : T) (top : Bool := false) : String :=
   | .result .., _ => ""
   | .unknown n s, _ => if n = 0 then s else paren (s!"unknown#{n}" :: s.quote :: as ())
 
+/-- The source of an expression as `Clarity.Prove.Helper` makes them. -/
+partial def expr (y : Names) : Expr → String
+  | .lit v => value y v
+  | .var n => n
+  | .op o es => if bare o then " ".intercalate (op y y.self o) else paren (op y y.self o ++ es.map (expr y))
+  | .tuple ns es => s!"\{{", ".intercalate ((ns.zip es).map fun (n, e) => s!"{n}: {expr y e}")}}"
+  | .ite a b c => paren ["if", expr y a, expr y b, expr y c]
+  | .matchOpt o n a b => paren ["match", expr y o, n, expr y a, expr y b]
+  | e => reprStr e
+
 /-- A condition that holds, or doesn't. -/
 partial def fact (y : Names) (t : T) (holds : Bool) : String :=
   if let some (_, n) := y.given.find? (·.1 == t) then if holds then n else paren ["not", n] else

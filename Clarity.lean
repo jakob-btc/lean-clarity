@@ -12,5 +12,6 @@ import Clarity.Report
 import Clarity.Explore
 import Clarity.Prove
 import Clarity.Break
+import Clarity.Helpers
 import Clarity.Token
 import Clarity.Invariant

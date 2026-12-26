@@ -1,4 +1,4 @@
-import Clarity.Break
+import Clarity.Helpers
 import Clarity.Report
 import Clarity.Parse
 import Show
@@ -227,9 +227,17 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
   if all.isEmpty then IO.eprintln "no properties found"; return 2
   -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
   let first := Prove.search world all 1 (o.runs.getD 500)
-  let told := Prove.prove world (if o.runs.isSome then [] else first.map (·.1))
+  let told : List (Prove.Property × Prove.Answer) := Prove.prove world (if o.runs.isSome then [] else first.map (·.1))
   let left := told.filterMap fun (q, a) => match a with | .proved => none | .open_ .. => if (first.lookup q.name).isSome then none else some q
   let broken := first ++ if o.runs.isSome then [] else Prove.search world left 2 5000
+  let looking := Prove.helpAll world (broken.map (·.1)) told
+  let start ← IO.monoMsNow
+  while (← looking.anyM fun (_, t) => return !(← IO.hasFinished t)) && (← IO.monoMsNow) < start + 120000 do IO.sleep 20
+  let mut helped : List (Prove.Property × List Prove.Helper) := []
+  let mut late := false
+  for (q, t) in looking do
+    if ← IO.hasFinished t then helped := helped ++ (t.get.map (q, ·)).toList else late := true
+  let told : List (Prove.Property × Prove.Answer) := told.map fun (q, a) => (q, if helped.any fun (r, _) => r.name = q.name then .proved else a)
   let short : Style := { world, self := .standard 0 }
   let names : Show.Names := { short := if o.json then Principal.text else short.short, self := .standard 0, exact := o.json }
   let text (v : Value) : String := Show.value names v
@@ -243,7 +251,9 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
               [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
-        | none, some .proved => [("answer", .str "proved")]
+        | none, some .proved => [("answer", .str "proved")] ++ match helped.find? (·.1.name = q.name) with
+          | some (_, hs@(_ :: _)) => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
+          | _ => []
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
         | none, none => [("answer", .str "unknown")]).toArray).pretty
   else for q in all do
@@ -252,18 +262,25 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
       IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
       if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
-    | none, some .proved => IO.println s!"✓ {q.name} is proved"
+    | none, some .proved =>
+      let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
+      IO.println s!"✓ {q.name} is proved{if hs.isEmpty then "" else ", with the help of"}"
+      for h in hs do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
       for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(["tx-sender", "contract-caller", "another sender", "another caller"].any fun who => s.startsWith s!"(not (is-eq {who} ")).take 12 do IO.println s!"    {l}"
     | none, none => pure ()
+  if late then IO.eprintln "Stopped looking for helper properties after two minutes, so there may be more to prove."
   let lacking := (world.flatMap fun c => Prove.named c (c.init.map (·.2) ++ c.fns.map (·.2.body))).eraseDups.filter fun p => (world.contract p).isNone
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then
     IO.println s!"Not in this project, so they may do anything: {", ".intercalate (lacking.map short.short)}"
   if !o.json && told.any fun (q, a) => (a matches .proved) && (broken.lookup q.name).isNone then
     IO.println "Proved by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
-  return if !wrong.isEmpty then 3 else if failed || !broken.isEmpty then 1 else 0
+  let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty then 1 else 0
+  -- some may still be looking
+  if late then (← IO.getStdout).flush; IO.Process.exit code
+  return code.toUInt32
 
 def main (args : List String) : IO UInt32 := do
   let fail (e : String) : IO UInt32 := do IO.eprintln e; return 2
