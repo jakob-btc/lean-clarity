@@ -276,7 +276,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && .lake/build/bin/clarity prove --runs 0 harness/prove/Clarinet.toml | grep '^✓ invariant-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep '^✓ invariant-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,

@@ -17,7 +17,3 @@ clarity_version = 4
 [contracts.user]
 path = "user.clar"
 clarity_version = 4
-
-[contracts.limits]
-path = "limits.clar"
-clarity_version = 4
