@@ -693,9 +693,10 @@ inductive Answer where
 def keepAll (s : Setting) (todo : List Part) (done : List Part := []) : Verdict × List Part := Id.run do
   let mut out : Verdict := {}
   let mut done := done
-  let mut todo := todo
+  let mut todo := todo.foldl (fun l x => if done.contains x || l.contains x then l else l ++ [x]) []
+  let before := done.length
   for _ in [0:400] do
-    let now := (todo.foldl (fun l x => if done.contains x || l.contains x then l else l ++ [x]) []).take (400 - done.length)
+    let now := todo.take (400 + before - done.length)
     if now.isEmpty then break
     done := now.reverse ++ done
     todo := todo.filter (!done.contains ·)

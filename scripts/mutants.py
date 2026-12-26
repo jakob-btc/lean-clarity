@@ -234,7 +234,7 @@ PROVING = [
     ("prove: a deployment changes nothing else", "if log.all own then continue", "if true then continue", "def deployed"),
     ("prove: a trait never leads to a contract that is here", "if q ≠ step.self && (s.w.find q f)", "if false && (s.w.find q f)", "def Step.runs"),
     ("prove: a contract that is being deployed already has its properties", "let s := match x.during with", "let s := match (none : Option Principal) with", "def keepsWith"),
-    ("prove: contracts may rely on those that aren't deployed yet", "s.known.filter (·.needs.all there.contains)", "s.known", "def possible"),
+    ("prove: contracts may rely on those that aren't deployed yet", "k.needs.all there.contains && ", "", "def possible"),
     ("prove: time stands still", "let mut out := later s", "let mut out : Verdict := {}", "def prove"),
     ("prove: a property that aborts is fine", "| .val t => [(t, false)] | _ => []", "| .val t => [(t, false)] | _ => [(no, true)]", "def holds"),
     ("prove: nobody has all of a token", "out := { terms := (supply, 1) :: group.map (·, -1) }", "out := { terms := (supply, 1) :: group.map (·, -1), const := -1 }", "def balanceLimits"),

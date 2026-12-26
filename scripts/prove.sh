@@ -18,7 +18,7 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
-for name, least in (("answers", {"proved": 46, "broken": 69}), ("all", {})):
+for name, least in (("answers", {"proved": 47, "broken": 69}), ("all", {})):
     answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]

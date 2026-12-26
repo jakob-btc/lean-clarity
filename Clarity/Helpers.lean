@@ -86,8 +86,9 @@ def fieldsOf : Shape → List (String × Shape)
   | .field n t rest => (n, t) :: fieldsOf rest
   | _ => []
 
-/-- A name that is free there. -/
-def entry : String := "entry"
+/-- Names that a contract is unlikely to have. Those that start with `any-` are the arguments. -/
+def entry : String := "its-entry"
+def other : String := "the-other"
 
 /-- The parts of a value of this type, with their types. -/
 def partsOf (e : Expr) (t : Shape) : List (Expr × Shape) := (e, t) :: (fieldsOf t).map fun (n, t) => (opE (.get n) [e], t)
@@ -108,8 +109,8 @@ def shapes (c : Contract) (cells : List Cell) : List Helper := Id.run do
   for a in numbers do for b in numbers do
     if reprStr a ≠ reprStr b then out := out ++ [put [] (opE .le [a, b])]
   let key (k : Shape) : List (String × Shape) × Expr := match fieldsOf k with
-    | [] => ([("key", k)], .var "key")
-    | fs => (fs, .tuple (fs.map (·.1)) (fs.map fun f => .var f.1))
+    | [] => ([("any-key", k)], .var "any-key")
+    | fs => (fs.map fun f => (s!"any-{f.1}", f.2), .tuple (fs.map (·.1)) (fs.map fun f => .var s!"any-{f.1}"))
   let heights : List Expr := [.stacksHeight, .burnHeight, .tenureHeight, .blockTime].filterMap fun o =>
     if c.fns.any fun (_, f) => ((reprStr f.body).splitOn (reprStr o)).length > 1 then some (opE o []) else none
   for (m, k, v) in maps do
@@ -128,8 +129,8 @@ def shapes (c : Contract) (cells : List Cell) : List Helper := Id.run do
       for (x, t) in partsOf (.var entry) v do
         let back : Option Expr := if t = k' && fieldsOf k' = [] then some x else match fieldsOf k' with | [(n, t')] => if t = t' then some (.tuple [n] [x]) else none | _ => none
         let some back := back | continue
-        for (y, t) in partsOf (.var "other") v' do for (n, tk) in ps do
-          if t = tk then out := out ++ [here (.matchOpt (opE (.mapGet m' k') [back]) "other" (opE .isEq [y, .var n]) (.lit (.bool false)))]
+        for (y, t) in partsOf (.var other) v' do for (n, tk) in ps do
+          if t = tk then out := out ++ [here (.matchOpt (opE (.mapGet m' k') [back]) other (opE .isEq [y, .var n]) (.lit (.bool false)))]
   return out
 
 /-! ## The search -/
@@ -203,7 +204,7 @@ def help (w : World) (broken : List String) (rest : List Property) (goal : Prope
       let enough (hs : List Helper) : Bool :=
         let told := prove (World.with_ w hs) skip
         told.any (·.1.name = goal.name) && told.all fun (q, a) => !(q.isHelper || q.name = goal.name) || a matches .proved
-      let few := fewest enough [] kept false
+      let few := fewest enough [] kept true
       return if enough few then some few else if enough kept then some kept else none
     | some (.open_ _ m) =>
       failed := m

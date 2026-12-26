@@ -136,7 +136,7 @@ A property may be true and still not follow from itself: that a fee stays below 
     (match (map-get? requests "fee") value-1 (match (get value value-1) value-2 (<= value-2 u100) true) true)
 ```
 
-Names that aren't bound there, such as `key`, stand for any value. The search ends after two minutes. If it finds nothing, you can write a
+Names that start with `any-` stand for any value. The search ends after two minutes. If it finds nothing, you can write a
 helper yourself, as another `invariant-`.
 
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
