@@ -43,3 +43,17 @@
 ;; only this contract itself can be the sender, and a hook that it calls as itself can make it so
 (define-public (when-itself (x uint)) (begin (asserts! (is-eq tx-sender current-contract) (err u1)) (ok (var-set by-itself x))))
 (define-public (set-calm (x uint)) (begin (asserts! (<= x u5) (err u1)) (ok (var-set calm x))))
+
+;; What is only worked out on one side of an `if` says nothing on the other. It takes more calls to get there than are tried.
+(define-data-var debt uint u1000)
+(define-data-var paid uint u0)
+(define-data-var ticks uint u0)
+(define-public (tick) (ok (var-set ticks (+ (var-get ticks) u1))))
+(define-public (pay (x uint))
+  (begin (asserts! (or (<= (+ (var-get paid) x) (var-get debt)) (>= (var-get ticks) u30)) (err u1)) (ok (var-set paid (+ (var-get paid) x)))))
+(define-read-only (left-in-lots (lot uint))
+  (if (and (>= (var-get debt) (var-get paid)) (> lot u0)) (* lot (/ (- (var-get debt) (var-get paid)) lot)) u0))
+(define-read-only (left-and-debt (lot uint))
+  (if (and (>= (var-get debt) (var-get paid)) (> lot u0)) (+ (/ (- (var-get debt) (var-get paid)) lot) (/ (var-get debt) lot)) u0))
+(define-read-only (left-in-a-condition)
+  (if (>= (var-get debt) (var-get paid)) (if (< (/ (- (var-get debt) (var-get paid)) u7) u3) u1 u2) u0))

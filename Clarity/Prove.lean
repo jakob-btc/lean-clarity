@@ -44,6 +44,12 @@ partial def subst (f : T → Option T) (t : T) : T := match f t with
 partial def subterms (t : T) (seen : List T := []) : List T :=
   if seen.contains t then seen else t.args.foldl (fun l a => subterms a l) (t :: seen)
 
+/-- Those that are worked out whenever `t` is: not the sides of an `if`, nor what may not be reached in an `and` or `or`. Only these tell
+anything: `(- a b)` says that `a` is at least `b`, but not in a side that isn't taken. -/
+partial def evaluated (t : T) (seen : List T := []) : List T :=
+  if seen.contains t then seen else
+    (match t.head with | .ite | .and | .or => t.args.take 1 | _ => t.args).foldl (fun l a => evaluated a l) (t :: seen)
+
 partial def contains (t u : T) : Bool := t == u || u.size < t.size && t.args.any (contains · u)
 
 /-! ## Can these facts all hold? -/
@@ -102,27 +108,22 @@ def saturate (facts : List Lit) (fuel : Nat := 600) : Option (List Lit) := Id.ru
       | ls => todo := ls ++ todo
   return some (done ++ todo)
 
+/-- The most that a sum can be, if its parts are at most `up`. -/
+def topOf (up : List (T × Int)) (l : Lin) : Option Int := l.terms.foldl (init := some l.const) fun n (u, d) => do
+  let n ← n
+  if 0 < d then return n + d * (← up.lookup u) else if u.type = some .uint then return n else none
+
 /-- The most that each number can be, going by the facts and by the most that others can be. -/
 def tops (ls : List Lin) : List (T × Int) := Id.run do
   let mut out : List (T × Int) := []
   for _ in [0:5] do
     let before := out
     for l in ls do for (t, c) in l.terms do if c < 0 then
-      -- the rest of the sum, at its largest
-      let rest := l.terms.foldl (init := some l.const) fun n (u, d) => if u == t then n else do
-        let n ← n
-        if 0 < d then return n + d * (← out.lookup u) else if u.type = some .uint then return n else none
-      if let some n := rest then
+      if let some n := topOf out { l with terms := l.terms.filter (!·.1 == t) } then
         let n := n.fdiv (-c)
-        match out.lookup t with
-        | some m => if n < m then out := out.map fun (u, m) => if u == t then (u, n) else (u, m)
-        | none => out := (t, n) :: out
+        if (out.lookup t).all (n < ·) then out := (t, n) :: out.filter (!·.1 == t)
     if out == before then break
   return out
-
-def topOf (up : List (T × Int)) (l : Lin) : Option Int := l.terms.foldl (init := some l.const) fun n (u, d) => do
-  let n ← n
-  if 0 < d then return n + d * (← up.lookup u) else if u.type = some .uint then return n else none
 
 /-- No accounts have more of a token together than there is. -/
 def balanceLimits (done : List Lit) (terms : List T) : List Lin := Id.run do
@@ -156,7 +157,7 @@ def near (l : Lin) (ls : List Lin) : List Lin := Id.run do
     if 40 < out.length then break
   return out.take 60
 
-/-- What holds of products, and of quotients by the same number. All of these are of whole numbers from 0 up. -/
+/-- What holds of products, and of quotients by the same number. All of these are of whole numbers from 0 up, and `terms` are `evaluated`. -/
 def limits (terms : List T) (known : List Lin) : List Lin := Id.run do
   let mut out : List Lin := []
   let mut up := tops known
@@ -195,11 +196,14 @@ def numbersClash (done : List Lit) : Bool := Id.run do
     | _, _, _ => constraint t v
   ls := ls ++ balanceLimits done terms
   let mut atoms : List T := []
-  for i in [0:8] do
-    let new := (ls.flatMap (·.terms.map (·.1))).foldl (init := ([] : List T)) fun l t => if atoms.contains t || l.contains t then l else t :: l
-    if i = 4 then ls := ls ++ limits terms ls else if new.isEmpty then if i < 4 then continue else break
-    atoms := atoms ++ new
-    ls := ls ++ new.flatMap bounds
+  -- `limits` can bring new ones
+  for more in [true, false] do
+    for _ in [0:4] do
+      let new := (ls.flatMap (·.terms.map (·.1))).foldl (init := ([] : List T)) fun l t => if atoms.contains t || l.contains t then l else t :: l
+      if new.isEmpty then break
+      atoms := atoms ++ new
+      ls := ls ++ new.flatMap bounds
+    if more then ls := ls ++ limits (done.foldl (fun l d => evaluated d.1 l) []) ls
   let up := tops ls
   if ls.any fun l => (topOf up l).any (· < 0) then return true
   -- what shares no number has nothing to do with each other
@@ -226,7 +230,7 @@ def choice (done : List Lit) : Option T := Id.run do
       | .and, a :: _ | .or, a :: _ | .op .not, [a] => t := a
       | _, _ => break
     return t
-  let terms := done.foldl (fun l d => subterms d.1 l) []
+  let terms := done.foldl (fun l d => evaluated d.1 l) []
   let known (t : T) : Bool := done.any (·.1 == t)
   -- the smallest first, since there can be one in the condition of another
   let conditions := (terms.filterMap fun t => if t.head = .ite then t.args.head?.map first else none).filter (!known ·)
@@ -541,7 +545,7 @@ here and that calls back. These are its calls: each public function, for whom th
 def untouched (s : Setting) (x : Part) : Option (List Part) := do
   let fns := reached s.w 2000 [(x.self, x.fn)] []
   let bodies := fns.filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, fd.body)
-  -- they are all there
+  -- none was left out
   guard (bodies.all fun (p, e) => (e.calls s.w p).all fns.contains)
   let cells := s.known.flatMap (·.cells)
   guard (bodies.all fun (p, e) => (e.writes p).all (!cells.contains ·))

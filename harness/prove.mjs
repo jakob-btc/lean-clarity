@@ -43,7 +43,8 @@ const sources = [...fs.readFileSync(`${dir}/Clarinet.toml`, "utf8").matchAll(/\[
 /** The contracts that a source names after `before`. */
 const names = (c, before = "[\\s(]") =>
   [...c.src.replace(/;;.*/g, "").matchAll(new RegExp(`${before}(?:'(S[0-9A-Z]{20,}\\.[\\w-]+)|\\.([a-zA-Z][\\w-]*))`, "g"))].map((m) => m[1] ?? m[2]);
-const is = (d, u) => u === d.name || d.name.endsWith(`.${u}`);
+// one of the project's own can be named with or without its address
+const is = (d, u) => u === d.name || d.name.endsWith(`.${u}`) || (!d.name.includes(".") && u === `ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM.${d.name}`);
 const found = (c, before) => sources.filter((d) => d !== c && names(c, before).some((u) => is(d, u)));
 /** Those that have to be there first: it calls them or uses their traits. */
 const needs = new Map(sources.map((c) => [c, found(c, "(?:contract-call\\?|use-trait\\s+[\\w-]+|impl-trait)\\s+")]));

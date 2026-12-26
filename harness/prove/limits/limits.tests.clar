@@ -26,3 +26,6 @@
 (define-read-only (invariant-true-calm) (<= (var-get calm) u5))
 (define-read-only (invariant-false-long-write) (is-eq (var-get private-only) u0))
 (define-read-only (invariant-false-by-itself) (is-eq (var-get by-itself) u0))
+(define-read-only (invariant-false-paid-lots (lot uint)) (or (> (left-in-lots lot) u1000) (<= (var-get paid) (var-get debt))))
+(define-read-only (invariant-false-paid-quotients (lot uint)) (or (> (left-and-debt lot) u2000) (<= (var-get paid) (var-get debt))))
+(define-read-only (invariant-false-paid-condition) (or (> (left-in-a-condition) u2) (<= (var-get paid) (var-get debt))))
