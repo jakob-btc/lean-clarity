@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import Clarity.Effects
+import Clarity.Cells
 import Clarity.Check
 
 /-!
@@ -271,6 +271,8 @@ partial def isOkT (t : T) : T := match t.view, t.head, t.args with
 /-- What is inside. For an `if` with one side that has nothing, that can only be the other side. -/
 partial def innerT (t : T) : T := match t.view, t.head, t.args with
   | .some a, _, _ | .ok a, _, _ => a
+  -- it gives the same value, if any
+  | _, .op (.pure .asMaxLen), [a, _] => a
   | _, .ite, [c, a, b] => match a.view, b.view with
     | .none, _ | .err _, _ => innerT b
     | _, .none | _, .err _ => innerT a
@@ -321,7 +323,7 @@ def compute (o : Op) (vs : List Value) : Option Value :=
     | .ok v _ => some v
     | _ => none
 
-def opT (o : Op) (as : List T) : T :=
+partial def opT (o : Op) (as : List T) : T :=
   let plain (o : Op) (as : List T) : T := app (.op o) as (opType o as)
   let folded := if fromChain o then none else (as.mapM fun t : T => t.val).bind (compute o)
   if let some v := folded then lit v else
@@ -347,7 +349,10 @@ def opT (o : Op) (as : List T) : T :=
     | _, _ => plain o as)
   | .len, [a] => (match a.items? with
     | some l => num l.length
-    | none => plain o as)
+    | none => match a.head, a.args with
+      | .op (.pure .append), [l, _] => opT .add [opT .len [l], num 1]
+      | .op (.pure .concat), [l, m] => opT .add [opT .len [l], opT .len [m]]
+      | _, _ => plain o as)
   | .add, a :: r =>
     -- one sum, with its constants together
     let all := (a :: r).flatMap fun t => if t.head = .op .add then t.args else [t]
@@ -449,6 +454,8 @@ inductive Entry where
   | unseen (n : Nat)
   /-- After it, these may be. -/
   | blur (n : Nat) (cells : List Cell)
+  /-- This contract is about to be deployed: it has no storage yet. -/
+  | start (p : Principal)
 deriving BEq
 
 /-- What a failed call undoes. -/
@@ -716,6 +723,9 @@ def readCell (p : Path) (c : Cell) (key : Option T) (o : Op) (type : Option Shap
       | _, _ => v
     | .unseen n :: _ => at_ n
     | .blur n cells :: rest => if cells.contains c then at_ n else go rest
+    | .start q :: rest => if owner? c ≠ some q then go rest else match c with
+      | .ft .. | .supply .. => num 0
+      | _ => lit .none
   p.settle (go p.store.log)
 
 def Path.write (p : Path) (c : Cell) (key : Option T) (v : T) : Path := { p with store.log := .set c key v :: p.store.log }
@@ -730,9 +740,9 @@ def subT (a b : T) : T := opT .sub [a, b]
 def ltT (a b : T) : T := opT .lt [a, b]
 def zero (a : T) : T := eqT a (num 0)
 
-def guess : M Unit := gap "a value of an unknown type, which is taken to be an unsigned number or a response"
-def guessNumber (as : List T) : M Unit := unless as.any (fun a => a.type = some .uint || a.type = some .int) do guess
-def guessKind (t : T) : M Unit := if t.isResponse.isNone then guess else pure ()
+def guessNumber (as : List T) : M Unit := unless as.any (fun a => a.type = some .uint || a.type = some .int) do
+  gap "a value of an unknown type, which is taken to be an unsigned number"
+def guessKind (t : T) : M Unit := if t.isResponse.isNone then gap "a value of an unknown type, which is taken to be a response" else pure ()
 
 /-- One arithmetic step, as `step` and `stepInt`. -/
 def arithStep (p : Path) (o : Op) (a b : T) : M Ends := do
@@ -812,9 +822,11 @@ def stepOp (h : Here) (o : Op) (as : List T) (p : Path) : M Ends :=
       value (((p.write (.nft me t) i (lit .none)).act (.burn (.nft me t) i src)).moves (.nft me t) i src) okTrue
   | .stxBalance, [a] => value p (stx p a)
   | .stxAccount, [a] =>
-    let old (f : String) := getT f (app (.read (.standard 0) .stxAccount 0) [a] (opType .stxAccount []))
+    -- a call that isn't followed may stack
+    let last := (p.store.log.findSome? fun | .unseen n => some n | _ => none).getD 0
+    let old (f : String) := getT f (app (.read (.standard 0) .stxAccount last) [a] (opType .stxAccount []))
     value p (tupleT [("locked", old "locked"), ("unlock-height", old "unlock-height"), ("unlocked", stx p a)])
-  | .stxSupply, _ => if p.store.log.all fun | .set c .. => c != .stx | .blur _ cs => !cs.contains .stx | .unseen _ => false then value p (opT o []) else unknown "stx-liquid-supply" (some .uint)
+  | .stxSupply, _ => if p.store.log.all fun | .set c .. => c != .stx | .blur _ cs => !cs.contains .stx | .unseen _ => false | .start _ => true then value p (opT o []) else unknown "stx-liquid-supply" (some .uint)
   | .stxTransfer, a :: src :: dst :: _ =>
     both p (zero a) (value · (errT 3)) fun p => both p (eqT src dst) (value · (errT 2)) fun p => payStx p a src fun p =>
       let q := (p.write .stx src (subT (stx p src) a)).write .stx dst (addT (stx p dst) a)
@@ -1313,6 +1325,7 @@ def stateAfter (i : Inputs) (log : List Entry) : Option State :=
   log.reverse.foldlM (init := i.state) fun s e => do
     match e with
     | .blur n _ | .unseen n => (← i.ran.lookup n).state
+    | .start _ => none
     | .set c k v =>
       let v ← v.value i
       let k ← match k with | some k => (k.value i).map some | none => some none
@@ -1372,7 +1385,7 @@ partial def T.isOpen (i : Inputs) (t : T) : Bool := (match t.head with
 def Outcome.isOpen (o : Outcome) (i : Inputs) : Bool :=
   let gone (n : Nat) := ((i.ran.lookup n).bind (·.state)).isNone
   o.steps.any (·.any gone) || o.when_.any (·.any (·.t.isOpen i)) || (match o.result with | .val t | .ret t => t.isOpen i | .abort _ => false) ||
-  o.store.log.any fun | .set _ k v => k.any (T.isOpen i) || v.isOpen i | .blur n _ | .unseen n => gone n
+  o.store.log.any fun | .set _ k v => k.any (T.isOpen i) || v.isOpen i | .blur n _ | .unseen n => gone n | .start _ => true
 
 /-- The outcomes that these inputs may lead to: whether they do, if that is known, or the abort of a step on the way. -/
 def Explored.reached (e : Explored) (i : Inputs) : List (Outcome × Option Err × Option Bool) :=

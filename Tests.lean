@@ -519,4 +519,17 @@ def inSteps : String := "(define-data-var v uint u0) (define-private (g (x uint)
 #guard told "(define-public (f (a uint) (b uint)) (begin (asserts! (and (> a u1) (> b u1)) (err u1)) (asserts! (> a b) (err u2)) (ok a)))" ==
   ["    (err u1)", "      when   (or (<= a u1) (<= b u1))", "    (ok a)", "      when   (< b a)", "    (err u2)", "      otherwise"]
 
+/-! ## What `clarity prove` must not call proved -/
+
+def proved (contracts : List (String × String)) : List String :=
+  ((Prove.prove (contracts.filterMap fun (n, src) => (Parse.contract (.contract 5 n) 4 src).toOption)).filter (·.2 matches .proved)).map (·.1.name)
+
+-- only a property of `a` calls `b`, so `b` can still be deployed after `a`, and change it
+def early : String := "(define-data-var x uint u0) (define-public (set-x) (begin (asserts! (is-eq contract-caller .b) (err u1)) (var-set x u1) (ok true)))
+    (define-read-only (invariant-x) (is-eq (var-get x) u0))"
+def late (then_ : String) : String := s!"(define-data-var v uint u0) (define-read-only (get-v) (var-get v)) {then_}"
+def about : String := "(define-read-only (invariant-v) (is-eq (contract-call? .b get-v) u0))"
+#guard proved [("a", early ++ about), ("b", late "")] = ["invariant-x"]
+#guard proved [("a", early ++ about), ("b", late "(if (> stacks-block-height u50) (contract-call? .a set-x) (ok true))")] = []
+
 end Tests
