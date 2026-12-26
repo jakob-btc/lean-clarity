@@ -1,0 +1,3 @@
+[contracts.limits]
+path = "limits.clar"
+clarity_version = 4

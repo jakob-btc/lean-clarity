@@ -235,7 +235,16 @@ PROVING = [
     ("prove: contracts may rely on those that aren't deployed yet", "s.known.filter (·.needs.all there.contains)", "s.known", "def holds"),
     ("prove: time stands still", "let mut out := later s", "let mut out : Verdict := {}", "def prove"),
     ("prove: a property that aborts is fine", "| .val t => [(t, false)] | _ => []", "| .val t => [(t, false)] | _ => [(no, true)]", "def holds"),
-    ("prove: nobody has all of a token", "out := { terms := (supply, 1) :: group.map (·, -1) }", "out := { terms := (supply, 1) :: group.map (·, -1), const := -1 }", "def limits"),
+    ("prove: nobody has all of a token", "out := { terms := (supply, 1) :: group.map (·, -1) }", "out := { terms := (supply, 1) :: group.map (·, -1), const := -1 }", "def balanceLimits"),
+    ("prove: of two numbers that differ, the first is the smaller one", "(if atMost a b then [below a b] else [])", "[below a b]", "def numbersClash"),
+    ("prove: a product is below its limit", "const := x * y } :: out", "const := x * y - 1 } :: out", "def limits"),
+    ("prove: any number of shares is worth no more than all", "if atMost (out ++ known) x z then", "if true then", "def limits"),
+    ("prove: of two products, the first is the smaller one", "if atMost (out ++ known) x y then", "if true then", "def limits"),
+    ("prove: a sum is no more than its last part", "if 0 < d then return n + d * (← up.lookup u)", "if 0 < d then return n", "def topOf"),
+    ("prove: both sides of an if are worked out", "| .ite | .and | .or => t.args.take 1", "| .ite | .and | .or => t.args", "partial def evaluated"),
+    ("prove: a property is applied at a key that is never worked out", ".filter (exists_ known ·.2)", "", "def holds"),
+    ("prove: a long function writes nothing", "guard (bodies.all fun (p, e) => (e.writes p).all (!cells.contains ·))", "guard true", "def untouched"),
+    ("prove: a long function never acts as its contract", "let own := (bodies.filter (acts 1000 ·.2)).map", "let own := (bodies.filter fun _ => false).map", "def untouched"),
     ("prove: only one side of a choice is tried", "match ← model ((c, true) :: done) with", "match ← model ((c, false) :: done) with", "partial def model"),
     ("prove: no function is looked at twice for what it needs", "if writes.all (!cells.contains ·) && changesOnly w p n writes then none", "if writes.length ≤ 1 then none", "def prove"),
     ("prove: a failed way counts as never taken", "if e matches .abort _ then continue", "if e matches .abort _ | .val _ then continue", "def keepsWith"),
@@ -269,7 +278,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && .lake/build/bin/clarity prove --runs 0 harness/prove/Clarinet.toml | grep '^✓ invariant-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep '^✓ invariant-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,

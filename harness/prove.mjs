@@ -40,15 +40,28 @@ const sources = [...fs.readFileSync(`${dir}/Clarinet.toml`, "utf8").matchAll(/\[
   const read = (f) => (fs.existsSync(f) ? fs.readFileSync(f, "utf8") : ""), at = `${dir}/${file}`;
   return { name, version: Number(version), src: `${read(at)}\n${read(at.replace(/\.clar$/, ".tests.clar"))}` };
 });
-// each after those that it uses
-const contracts = [];
+/** The contracts that a source names after `before`. */
+const names = (c, before = "[\\s(]") =>
+  [...c.src.replace(/;;.*/g, "").matchAll(new RegExp(`${before}(?:'(S[0-9A-Z]{20,}\\.[\\w-]+)|\\.([a-zA-Z][\\w-]*))`, "g"))].map((m) => m[1] ?? m[2]);
+// one of the project's own can be named with or without its address
+const is = (d, u) => u === d.name || d.name.endsWith(`.${u}`) || (!d.name.includes(".") && u === `ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM.${d.name}`);
+const found = (c, before) => sources.filter((d) => d !== c && names(c, before).some((u) => is(d, u)));
+/** Those that have to be there first: it calls them or uses their traits. */
+const needs = new Map(sources.map((c) => [c, found(c, "(?:contract-call\\?|use-trait\\s+[\\w-]+|impl-trait)\\s+")]));
+const reaches = (c, d, seen = new Set()) => c === d || (!seen.has(c) && !!seen.add(c) && needs.get(c).some((e) => reaches(e, d, seen)));
+// each after those that it names, unless they need it
+const contracts = [], open = new Set();
 const add = (c) => {
-  if (contracts.includes(c)) return;
-  const uses = [...c.src.replace(/;;.*/g, "").matchAll(/(?:contract-call\?|use-trait\s+[\w-]+|impl-trait)\s+['.]([\w.-]+)/g)].map((m) => m[1]);
-  for (const d of sources) if (d !== c && uses.some((u) => u === d.name || d.name.endsWith(`.${u}`))) add(d);
+  if (open.has(c)) return;
+  open.add(c);
+  [...needs.get(c), ...found(c).filter((d) => !reaches(d, c))].forEach(add);
   contracts.push(c);
 };
 sources.forEach(add);
+// what the project lacks can't be deployed
+const here = (u) => sources.some((d) => is(d, u)) || /^S[PMTN]0{10,}/.test(u);
+const lacks = [...new Set(sources.flatMap((c) => names(c)))].filter((u) => !here(u));
+if (lacks.length) log(`not in the project: ${lacks.join(", ")}`);
 for (const a of answers.filter((a) => a.answer === "broken")) {
   const { sim } = await start();
   const steps = [];
