@@ -128,6 +128,9 @@ def faults (proof output : String) : List String := Id.run do
       out := out ++ [(name.splitOn ".").headD ""]
   return (out.filter fun t => (t.startsWith "P" || t.startsWith "D") && (t.drop 1).toString.toNat?.isSome).eraseDups
 
+/-- Tells a file that may be replaced from one that somebody else wrote. -/
+def mark : String := "Written by `clarity prove --proof`"
+
 /-- The proof for these properties, which are taken together: each may rely on the others. -/
 def written (w : World) (files : List File) (all : List Property) : String := Id.run do
   let (qs, follow) := theorems w all
@@ -142,7 +145,7 @@ def written (w : World) (files : List File) (all : List Property) : String := Id
   let cs := (List.range files.length).map (s!"C{· + 1}")
   let ps' := list ps
   let mut out := ["import Clarity.Auto", "",
-    "/-!", "Written by `clarity prove --proof`. For each property, the last theorems say: in every state that the chain can get to, from the deployment",
+    "/-!", s!"{mark}. For each property, the last theorems say: in every state that the chain can get to, from the deployment",
     "of the contracts in `world` on, in this order and with nothing in between, and whatever the other contracts `o` are, a call of the property returns `true`, for all arguments of its types.", "-/", "open Clarity", "set_option maxHeartbeats 4000000", "set_option maxRecDepth 100000", "set_option linter.unusedSimpArgs false", "set_option linter.unusedSectionVars false", ""]
   for (f, c) in files.zip cs do out := out ++ [s!"clarity_contract {c} from {text f.path} at {text f.id.text} version {f.version}"]
   out := out ++ [s!"clarity_world world := {list cs}", ""]

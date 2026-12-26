@@ -236,9 +236,10 @@ def clear (dir : String) : IO (Option String) := do
   let at_ : System.FilePath := dir
   if ← at_.pathExists then
     unless ← at_.isDir do return some s!"{dir} isn't a folder"
-    if !(← at_.readDir).isEmpty && !(← (at_ / "Proof.lean").pathExists) then return some s!"{dir} has other files in it; give --proof a new folder"
+    let ours ← if ← (at_ / "Proof.lean").pathExists then do pure (decide (((← IO.FS.readFile (at_ / "Proof.lean")).splitOn Write.mark).length > 1)) else pure false
+    if !(← at_.readDir).isEmpty && !ours then return some s!"{dir} has other files in it; give --proof a new folder"
   IO.FS.createDirAll dir
-  IO.FS.writeFile (at_ / "Proof.lean") "-- nothing was proved\n"
+  IO.FS.writeFile (at_ / "Proof.lean") s!"-- {Write.mark}: nothing was proved\n"
   if ← (at_ / "lean.txt").pathExists then IO.FS.removeFile (at_ / "lean.txt")
   return none
 
@@ -269,6 +270,10 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
     match Parse.contract c.id v text with
     | .ok k => again := again ++ [k]
     | .error e => return .error s!"{path}: {e}"
+  -- what was written must be what was asked about
+  for c in world do
+    let there := (again.find? (·.id = c.id)).elim [] (·.fns)
+    if let some (n, _) := c.fns.find? fun (n, f) => !(lookup there n).any (Write.sameFn f) then return .error s!"{n} of {c.id.text} can't be written down as it is"
   -- otherwise there would be no state to say something about, and every theorem would hold
   unless World.deployAll again 14 again (start again) matches .ok .. do return .error "the model can't deploy the project by itself"
   let given (q : Prove.Property) : Bool := world.any fun c => c.id = q.self && (lookup c.fns q.called).isSome

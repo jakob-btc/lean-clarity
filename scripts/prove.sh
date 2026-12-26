@@ -26,7 +26,9 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   grep -q "invariant-true-started is proved, and Lean confirms it, with the help of" $at/old.txt || { cat $at/old.txt; exit 1; }
   mkdir -p $at/mine; echo mine > $at/mine/a.clar
   if lake env .lake/build/bin/clarity prove --proof $at/mine harness/prove/old/Clarinet.toml 2> /dev/null > /dev/null; then echo "--proof writes into any folder"; exit 1; fi
-  [ "$(ls $at/mine)" = a.clar ]' _ "$at"
+  [ "$(ls $at/mine)" = a.clar ] || exit 1
+  echo mine > $at/mine/Proof.lean; lake env .lake/build/bin/clarity prove --proof $at/mine harness/prove/old/Clarinet.toml > /dev/null 2>&1 || true
+  [ "$(cat $at/mine/Proof.lean)" = mine ]' _ "$at"
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
