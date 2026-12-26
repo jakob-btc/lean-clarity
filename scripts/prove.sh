@@ -9,7 +9,7 @@ rm -rf "$at"; mkdir -p "$at"
 scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   clarity() { .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
   jobs=()
-  for d in prove prove/limits prove/calls prove/calls/alone; do
+  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd; do
     out=$at/$(basename $d); mkdir -p $out
     clarity harness/$d/Clarinet.toml > $out/answers.json & jobs+=($!)
     clarity --runs 5000 harness/$d/Clarinet.toml > $out/all.json & jobs+=($!)
@@ -18,8 +18,8 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
-for name, least in (("answers", {"proved": 39, "broken": 60}), ("all", {})):
-    answers = [a for d in ("prove", "limits", "calls", "alone") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
+for name, least in (("answers", {"proved": 41, "broken": 65}), ("all", {})):
+    answers = [a for d in ("prove", "limits", "calls", "alone", "odd") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "broken", "unknown")}
@@ -30,6 +30,6 @@ for name, least in (("answers", {"proved": 39, "broken": 60}), ("all", {})):
         if count[a] < n: print(f"fewer than {n} are {a}"); bad = 1
 sys.exit(bad)
 PY
-for d in prove prove/limits prove/calls prove/calls/alone; do
+for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd; do
   scripts/node.sh node harness/prove.mjs harness/$d "$at/$(basename $d)/answers.json"
 done

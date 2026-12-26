@@ -1,0 +1,15 @@
+[contracts.long]
+path = "long.clar"
+clarity_version = 4
+
+[contracts.other]
+path = "other.clar"
+clarity_version = 4
+
+[contracts.odd]
+path = "odd.clar"
+clarity_version = 4
+
+[contracts.own]
+path = "own.clar"
+clarity_version = 3

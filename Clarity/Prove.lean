@@ -707,6 +707,11 @@ def anyCall (c : Contract) : Bool := match lookup c.fns "any-call" with
 /-- How often an expression names `any-call`. -/
 partial def asks (e : Expr) : Nat := (if e matches .call "any-call" _ then 1 else 0) + ((children e).map asks).sum
 
+/-- Does it name `any-call` where the contract acts as itself? -/
+partial def asksAs (e : Expr) : Bool := match e with
+  | .asContract .. | .asSelf _ => 0 < asks e
+  | _ => (children e).any asksAs
+
 /-- That the test passes if `any-call` turns the storage `log` into `log'`. -/
 def Property.relates (q : Property) (w : World) (log log' : List Entry) : M (Option T) := do
   let g ← get
@@ -714,7 +719,8 @@ def Property.relates (q : Property) (w : World) (log log' : List Entry) : M (Opt
   let rs ← Explore.run { w, self := q.self, sender, caller, any := some (.state log'), test := true, env := q.fn.params.zip q.unknowns } q.fn.body { store := { log } }
   let new ← get
   modify ({ · with cut := g.cut })
-  if new.cut || g.gaps.length < new.gaps.length then return none
+  -- what a contract that isn't here says can change without a call to one that is
+  if new.cut || g.gaps.length < new.gaps.length || rs.any (!·.1.steps.isEmpty) then return none
   return some <| orT <| rs.filterMap fun (p, e) => match e with
     | .val t | .ret t => some (andT ((p.facts.reverse.map fun f => if f.holds then f.t else notT f.t) ++ [isOkT t]))
     | _ => none
@@ -771,14 +777,17 @@ def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any
 def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) : Option (String × List Lit) × List Part := Id.run do
   let some c := s.w.contract q.self | return (some ("the test itself", []), done)
   let bodies := (reached s.w 2000 [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
-  let n := if anyCall c then asks q.fn.body else 0
+  let n := asks q.fn.body
+  if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
+  if asksAs q.fn.body then return (some ("the test itself, which may not use any-call as the contract", []), done)
   if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
   let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
   let matter := all.filter fun x =>
     -- it can't change what the test looks at, so that is as if nothing had happened
     let writes := loopCells s.w x.self x.fn
     !(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)
-  let chain := n = 1 && (bodies.all fun (p, _, fd) => fd.kind != .pub && (fd.body.writes p).isEmpty) && chains s q
+  -- a contract that isn't here can move STX by itself
+  let chain := n = 1 && !cells.contains .stx && (bodies.all fun (p, _, fd) => fd.kind != .pub && (fd.body.writes p).isEmpty) && chains s q
   let mut done := done
   let mut seen : List (Option Part) := []
   let mut todo : List (Option Part) := none :: if n = 0 then [] else matter.map some

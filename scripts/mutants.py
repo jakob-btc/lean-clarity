@@ -174,6 +174,8 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("tests: a long function is taken to pass", "h.test || h.asked", "h.test", "partial def callFn"),
+    ("tests: any-call in another contract is a call, too", "any := if inter then none else h.any", "any := h.any", "partial def callFn"),
     ("explore: a condition inside another counts the wrong way", "t.given a (!unit) again", "t.given a unit again", "partial def junction"),
     ("explore: a choice counts as all of it", "| .or, ts, false => ts.flatMap fun t => Fact.all", "| .or, ts, _ => ts.flatMap fun t => Fact.all", "partial def Fact.all"),
     ("explore: one way of several is left out", "own ++ apart_ kept", "own ++ (apart_ kept).flatMap (·.map ([·]))", "def Explored.inOrder"),
@@ -258,6 +260,8 @@ PROVING = [
     ("tests: what runs in a loop or calls back isn't looked at", "todo := todo ++ also.map some", "todo := todo", "def testFails"),
     ("tests: only who runs the test calls back", "[sender, sender']", "[sender]", "def passes"),
     ("tests: they may rely on properties that aren't proved", "{ kept.1 with known }", "{ kept.1 with known := all.filterMap (·.2) }", "def prove "),
+    ("tests: STX only moves in calls to contracts that are here", "!cells.contains .stx && ", "", "def testFails"),
+    ("tests: any-call may be used as the contract", "if asksAs q.fn.body then", "if false then", "def testFails"),
     ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
     ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
@@ -289,7 +293,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
@@ -316,7 +320,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [({EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith("tests:") else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:

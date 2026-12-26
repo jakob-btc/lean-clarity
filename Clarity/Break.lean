@@ -161,7 +161,7 @@ def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × 
         | some t => s := t; calls := calls ++ [c]; used := (.principal c.sender :: vs.flatMap parts_ ++ used).take 60
       for q in open_ do
         if found.any (·.1 = q.name) then continue
-        let own := if q.isTest && (w.contract q.self).any anyCall && 0 < asks q.fn.body then fns.filter (·.1 = q.self) else []
+        let own := if q.isTest && (w.contract q.self).any anyCall && 0 < asks q.fn.body && !asksAs q.fn.body then fns.filter (·.1 = q.self) else []
         for _ in [0:if q.isTest then 6 else if q.fn.types.isEmpty then 1 else 4] do
           let (b, g') := (do
             let args ← q.fn.types.mapM (o.value used)
