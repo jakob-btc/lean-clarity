@@ -125,7 +125,8 @@ There are three answers:
   those outside the project that are called on the way and call back.
 - **Broken:** in the model, these calls lead to a state in which it isn't true. They come from trying short random runs. The VM can still
   differ, mostly for calls that come back to a function that is still running, which it refuses. The answer then says so.
-- **Don't know:** neither worked. It names the function for which the proof failed, and the case.
+- **Don't know:** neither worked. It names the function for which the proof failed, and the case. It also lists the contracts that the project
+  lacks. Adding them can help.
 
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
 [takes some things for granted](model.md#what-clarity-prove-takes-for-granted). A property about the sum of a map, such as "the vault can pay everyone",

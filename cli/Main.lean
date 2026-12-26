@@ -253,6 +253,9 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
       for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(s.startsWith "(not (is-eq tx-sender " || s.startsWith "(not (is-eq contract-caller ")).take 12 do IO.println s!"    {l}"
     | none, none => pure ()
+  let lacking := (world.flatMap fun c => Prove.named c (c.init.map (·.2) ++ c.fns.map (·.2.body))).eraseDups.filter fun p => (world.contract p).isNone
+  if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then
+    IO.println s!"Not in this project, so they may do anything: {", ".intercalate (lacking.map short.short)}"
   if !o.json && told.any fun (q, a) => (a matches .proved) && (broken.lookup q.name).isNone then
     IO.println "Proved by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"

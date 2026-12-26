@@ -102,18 +102,31 @@ def saturate (facts : List Lit) (fuel : Nat := 600) : Option (List Lit) := Id.ru
       | ls => todo := ls ++ todo
   return some (done ++ todo)
 
-/-- What holds of quotients by the same number, and of a token's balances. -/
-def limits (done : List Lit) (terms : List T) (known : List Lin) : List Lin := Id.run do
+/-- The most that each number can be, going by the facts and by the most that others can be. -/
+def tops (ls : List Lin) : List (T × Int) := Id.run do
+  let mut out : List (T × Int) := []
+  for _ in [0:5] do
+    let before := out
+    for l in ls do for (t, c) in l.terms do if c < 0 then
+      -- the rest of the sum, at its largest
+      let rest := l.terms.foldl (init := some l.const) fun n (u, d) => if u == t then n else do
+        let n ← n
+        if 0 < d then return n + d * (← out.lookup u) else if u.type = some .uint then return n else none
+      if let some n := rest then
+        let n := n.fdiv (-c)
+        match out.lookup t with
+        | some m => if n < m then out := out.map fun (u, m) => if u == t then (u, n) else (u, m)
+        | none => out := (t, n) :: out
+    if out == before then break
+  return out
+
+def topOf (up : List (T × Int)) (l : Lin) : Option Int := l.terms.foldl (init := some l.const) fun n (u, d) => do
+  let n ← n
+  if 0 < d then return n + d * (← up.lookup u) else if u.type = some .uint then return n else none
+
+/-- No accounts have more of a token together than there is. -/
+def balanceLimits (done : List Lit) (terms : List T) : List Lin := Id.run do
   let mut out : List Lin := []
-  let quotients := terms.filter fun t => t.head = .op .div && t.type = some .uint
-  for q in quotients do for r in quotients do
-    match q.args, r.args with
-    | [a, c], [b, d] => if q != r && c == d && c.val.isNone then
-        let more := (linear b).add (linear a) (-1)
-        -- can a > b not be?
-        if refuted ((Lin.add { const := -1 } more (-1)) :: known ++ (more.terms.flatMap fun x => bounds x.1)) then
-          out := { terms := [(r, 1), (q, -1)] } :: out
-    | _, _ => pure ()
   let balances := terms.filter fun t => match t.head with | .read _ (.ftBalance _) _ => true | _ => false
   let apart (a b : T) : Bool := match (eqT a b).val with
     | some (.bool false) => true
@@ -131,20 +144,64 @@ def limits (done : List Lit) (terms : List T) (known : List Lin) : List Lin := I
         out := { terms := (supply, 1) :: group.map (·, -1) } :: out
   return out
 
+/-- Those of `ls` that have to do with `l`, the closest first. -/
+def near (l : Lin) (ls : List Lin) : List Lin := Id.run do
+  let mut out : List Lin := []
+  let mut left := ls
+  for _ in [0:4] do
+    let atoms := (l :: out).flatMap (·.terms.map (·.1))
+    let (new, far) := left.partition fun m => m.terms.any fun (t, _) => atoms.contains t
+    out := out ++ new
+    left := far
+    if 40 < out.length then break
+  return out.take 60
+
+/-- What holds of products, and of quotients by the same number. All of these are of whole numbers from 0 up. -/
+def limits (terms : List T) (known : List Lin) : List Lin := Id.run do
+  let mut out : List Lin := []
+  let mut up := tops known
+  -- can a > b not be?
+  let atMost (known : List Lin) (a b : T) : Bool := a == b ||
+    let more := (linear b).add (linear a) (-1)
+    refuted ((Lin.add { const := -1 } more (-1)) :: near more known ++ (more.terms.flatMap fun x => bounds x.1))
+  let two (o : Op) := terms.filterMap fun t => if t.head = .op o && t.type = some .uint then match t.args with | [a, b] => some (t, a, b) | _ => none else none
+  let quotients := two .div
+  for (q, a, c) in quotients do for (r, b, d) in quotients do
+    if q != r && c == d && c.val.isNone && atMost known a b then out := { terms := [(r, 1), (q, -1)] } :: out
+  -- the inner ones first
+  let products := ((two .mul).filter fun (_, a, b) => a.val.isNone && b.val.isNone).mergeSort fun x y => x.1.size ≤ y.1.size
+  for (t, a, b) in products do
+    if let (some x, some y) := (topOf up (linear a), topOf up (linear b)) then if 0 ≤ x && 0 ≤ y then
+      out := { terms := [(t, -1)], const := x * y } :: out
+      if (up.lookup t).all (x * y < ·) then up := (t, x * y) :: up
+    -- `x * (y / z)` is at most `y` if `x` is at most `z`
+    for (x, q) in [(a, b), (b, a)] do if q.head = .op .div then if let [y, z] := q.args then
+      if atMost (out ++ known) x z then out := (linear y).add { terms := [(t, 1)] } (-1) :: out
+    for (u, c, d) in products do
+      if t == u then continue
+      let others : Option (T × T) := if a == c then some (b, d) else if a == d then some (b, c) else if b == c then some (a, d) else if b == d then some (a, c) else none
+      if let some (x, y) := others then if atMost (out ++ known) x y then out := { terms := [(u, 1), (t, -1)] } :: out
+  return out
+
 /-- Every bit of arithmetic in the facts, held against itself. -/
 def numbersClash (done : List Lit) : Bool := Id.run do
   let terms := done.foldl (fun l d => subterms d.1 l) []
   let mut ls := done.flatMap fun (t, v) => match t.head, t.args, v with
     | .op .isEq, [a, b], false =>
-      if a.type = some .uint && b.val == some (.uint 0) then [(linear a).add { const := 1 } (-1)] else []
+      let atMost (a b : T) := done.any fun (u, v) => v && u == opT .le [a, b] || !v && u == opT .lt [b, a]
+      let below (a b : T) : Lin := ((linear b).add (linear a) (-1)).add { const := 1 } (-1)
+      if a.type = some .uint && b.val == some (.uint 0) then [(linear a).add { const := 1 } (-1)] else
+      if !isNumber a then [] else (if atMost a b then [below a b] else []) ++ if atMost b a then [below b a] else []
     | _, _, _ => constraint t v
-  ls := ls ++ limits done terms ls
+  ls := ls ++ balanceLimits done terms
   let mut atoms : List T := []
-  for _ in [0:4] do
+  for i in [0:8] do
     let new := (ls.flatMap (·.terms.map (·.1))).foldl (init := ([] : List T)) fun l t => if atoms.contains t || l.contains t then l else t :: l
-    if new.isEmpty then break
+    if i = 4 then ls := ls ++ limits terms ls else if new.isEmpty then if i < 4 then continue else break
     atoms := atoms ++ new
     ls := ls ++ new.flatMap bounds
+  let up := tops ls
+  if ls.any fun l => (topOf up l).any (· < 0) then return true
   -- what shares no number has nothing to do with each other
   let mut left := ls
   for _ in [0:ls.length] do
@@ -171,13 +228,23 @@ def choice (done : List Lit) : Option T := Id.run do
     return t
   let terms := done.foldl (fun l d => subterms d.1 l) []
   let known (t : T) : Bool := done.any (·.1 == t)
-  for t in terms do if t.head = .ite then if let c :: _ := t.args then if !known (first c) then return some (first c)
+  -- the smallest first, since there can be one in the condition of another
+  let conditions := (terms.filterMap fun t => if t.head = .ite then t.args.head?.map first else none).filter (!known ·)
+  if let c :: cs := conditions then return some (cs.foldl (fun a b => if b.size < a.size then b else a) c)
   let mut best : Option T := none
   for (t, v) in done do match t.head, v with
     | .or, true | .and, false => if (best.map (·.args.length)).all (t.args.length < ·) then best := some t
     | _, _ => pure ()
   if let some b := best then if let some a := b.args.find? (fun a => !known (first a)) then return some (first a)
+  -- the value may be there or not
+  for t in terms do if t.head = .op .defaultTo then if let [_, a] := t.args then
+    let c := isSomeT a
+    if c.val.isNone && !known (first c) then return some (first c)
   -- a truth value that is compared, or numbers that differ
+  for (t, v) in done do match t.head, t.args, v with
+    | .op .isEq, [a, b], _ => if a.type = some .bool then
+        if let some c := [a, b].find? fun c => c.val.isNone && !known (first c) then return some (first c)
+    | _, _, _ => pure ()
   for (t, v) in done do match t.head, t.args, v with
     | .op .isEq, [a, b], false => if isNumber a && b.val != some (.uint 0) then
         let c := opT .lt [a, b]
@@ -386,9 +453,12 @@ def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (befo
             let t := alter t
             said := said ++ [t]
             around := subterms t around
-      answer := ((model (facts ++ said.map (·, true))).run 300).1
+      answer := ((model (facts ++ said.map (·, true))).run 1500).1
       if answer.isNone then break
-    if let some m := answer then return some m
+    -- what is said of the arguments of other properties explains nothing
+    if let some m := answer then
+      let others := s.known.flatMap fun k => if k.q.name = q.name then [] else asker k.q.name :: k.q.unknowns
+      return some (m.filter fun (t, _) => !others.any (contains t ·))
   return none
 
 /-! ## Steps on the way -/
@@ -466,11 +536,33 @@ def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Ve
     return (out, false)
   return (go.run { fuel := budget }).1
 
+/-- A function that writes nothing that the properties are about, in all that it runs here, can only change it through a contract that isn't
+here and that calls back. These are its calls: each public function, for whom that contract was called. `none` if it does write there. -/
+def untouched (s : Setting) (x : Part) : Option (List Part) := do
+  let fns := reached s.w 2000 [(x.self, x.fn)] []
+  let bodies := fns.filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, fd.body)
+  -- they are all there
+  guard (bodies.all fun (p, e) => (e.calls s.w p).all fns.contains)
+  let cells := s.known.flatMap (·.cells)
+  guard (bodies.all fun (p, e) => (e.writes p).all (!cells.contains ·))
+  let rec acts : Nat → Expr → Bool
+    | 0, _ => true
+    | _, .asContract .. | _, .asSelf _ => true
+    | n + 1, e => (children e).any (acts n)
+  let own := (bodies.filter (acts 1000 ·.2)).map fun (p, _) => lit (.principal p)
+  let senders := ((if isOurs s.w x.sender then [x.sender] else []) ++ own).foldl (fun l t => if l.contains t then l else l ++ [t]) []
+  return senders.flatMap fun t => s.entries.map ({ · with sender := t, during := x.during })
+
 def keeps (s : Setting) (x : Part) (name : String) : Verdict := Id.run do
+  let away := untouched s x
+  if let some [] := away then return {}
   for short in [none, some 8, some 3] do
     let (v, cut) := keepsWith s x name short
     if !cut then return v
-  return (keepsWith s x name (some 1)).1
+  let (v, cut) := keepsWith s x name (some 1)
+  return match cut, away with
+    | true, some parts => { parts }
+    | _, _ => v
 
 /-- Do they hold later, if nothing is called? -/
 def later (s : Setting) : Verdict := Id.run do

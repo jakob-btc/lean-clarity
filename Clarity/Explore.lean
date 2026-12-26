@@ -150,7 +150,10 @@ def opType (o : Op) (as : List T) : Option Shape :=
   | .merge => do
     let b ← as[1]?.bind (·.type)
     if b matches .field .. then return mergeType (← first) b else none
-  | .defaultTo => first <|> (as[1]?.bind (innerType ·.type))
+  -- the value says more than a default such as `none` or a tuple with one in it
+  | .defaultTo => match as[1]?.bind (innerType ·.type) with
+    | none | some .nil => first
+    | t => t
   | .get f => match first with
     | some (.opt t) => some (.opt ((fieldType f (some t)).getD .nil))
     | t => fieldType f t
@@ -365,7 +368,8 @@ partial def opT (o : Op) (as : List T) : T :=
   | .mul, [a, b] =>
     if a.val == some (.uint 0) || b.val == some (.uint 0) then num 0 else
     if a.val == some (.uint 1) then b else if b.val == some (.uint 1) then a else plain o as
-  | .div, [a, b] => if b.val == some (.uint 1) then a else plain o as
+  -- it has aborted if `b` is 0
+  | .div, [a, b] => if b.val == some (.uint 1) || a.val == some (.uint 0) then a else plain o as
   | _, _ => plain o as
 
 /-! ## Linear arithmetic
@@ -397,6 +401,8 @@ partial def linear (t : T) : Lin := match t.val, t.head, t.args with
 /-- What holds of a number by itself. A product or a power may be the very one whose size is in question. -/
 def bounds (t : T) : List Lin :=
   let own := if t.head = .op .mul || t.head = .op .pow then (if t.type = some .uint then [{ terms := [(t, 1)] }] else []) else
+    -- the VM keeps heights and times in 64 bits
+    if t.head matches .op .blockTime | .op .stacksHeight | .op .burnHeight | .op .tenureHeight then [{ terms := [(t, 1)] }, { terms := [(t, -1)], const := 2 ^ 64 - 1 }] else
     if t.type = some .uint then [{ terms := [(t, 1)] }, { terms := [(t, -1)], const := maxUint }] else
     if t.type = some .int then [{ terms := [(t, 1)], const := -minInt }, { terms := [(t, -1)], const := maxInt }] else []
   own ++ match t.type, t.head, t.args with
@@ -411,7 +417,10 @@ def bounds (t : T) : List Lin :=
 /-- Can't all of these hold? Eliminates one unknown after the other, and gives up when that gets long. -/
 partial def refuted (ls : List Lin) (fuel : Nat := 12) : Bool :=
   if ls.any fun l => l.terms.isEmpty && l.const < 0 then true else
-  let ls := ls.filter (!·.terms.isEmpty)
+  -- of two with the same sum, the stricter one
+  let same (a b : Lin) : Bool := a.terms.length = b.terms.length && a.terms.all fun (t, c) => b.terms.any fun (u, d) => c = d && t == u
+  let ls := ls.foldl (init := ([] : List Lin)) fun out l => if l.terms.isEmpty then out else
+    if out.any (same l) then out.map fun m => if l.const < m.const && same l m then l else m else l :: out
   if fuel = 0 || 80 < ls.length then false else
   let atoms := ls.foldl (init := ([] : List T)) fun l x => x.terms.foldl (init := l) fun l (t, _) => if l.contains t then l else t :: l
   let sides (t : T) := (ls.filter fun l => l.terms.any fun (u, c) => u == t && 0 < c, ls.filter fun l => l.terms.any fun (u, c) => u == t && c < 0)
