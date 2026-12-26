@@ -1,0 +1,70 @@
+# Builds `clarity` for people without Lean, tries it, and attaches it to the release when a version is tagged.
+name: release
+on:
+  push: { tags: ["v*"] }
+  pull_request: { paths: [.github/workflows/release.yml, action.yml, lakefile.toml, lean-toolchain, scripts/Dockerfile] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04 }
+          - { runner: ubuntu-24.04-arm }
+          - { runner: macos-15, lean: darwin_aarch64, sha256: 0df6123af7fc756bd9f5688afebf700f1bf6412d997e581b27e341afb45c8a75 }
+          - { runner: macos-15-intel, lean: darwin, sha256: ec5de78c1ee5749b68de230e7181211d99ab79517b674d63f05ddeee94682b27 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: scripts/lean.sh sh -c 'lake build clarity && cp "$(lean --print-prefix)/LICENSES" LICENSES-Lean'
+        env: { LEAN_CPUS: 4 }
+      - if: runner.os == 'macOS'
+        env: { FILE: "${{ matrix.lean }}", SHA256: "${{ matrix.sha256 }}" }
+        run: |
+          version=$(sed 's/.*:v//' lean-toolchain)
+          curl -fsSL --retry 3 -o lean.tar.zst "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-$FILE.tar.zst"
+          echo "$SHA256  lean.tar.zst" | shasum -a 256 -c -
+          mkdir lean && zstd -dc lean.tar.zst | tar x -C lean --strip-components 1
+          PATH="$PWD/lean/bin:$PATH" lake build clarity
+          cp lean/LICENSES LICENSES-Lean
+      - run: tar czf "clarity-$(uname -s)-$(uname -m).tar.gz" LICENSE NOTICE LICENSES-Lean -C .lake/build/bin clarity
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "clarity-${{ matrix.runner }}", path: "clarity-*.tar.gz" }
+  # on machines without Lean
+  try:
+    needs: build
+    strategy:
+      matrix: { runner: [ubuntu-22.04, ubuntu-24.04-arm, macos-15, macos-15-intel] }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { merge-multiple: true, path: dist }
+      - run: |
+          mkdir bin && tar xzf "dist/clarity-$(uname -s)-$(uname -m).tar.gz" -C bin clarity
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          [ "$(bin/clarity --version)" = "$(sed -n 's/^version = "\(.*\)"/\1/p' lakefile.toml)" ]
+          # it must also say no: this example has properties that are false
+          code=0; bin/clarity prove harness/prove/Clarinet.toml || code=$?; [ $code = 1 ]
+      - uses: ./
+        with: { run: "check --clarity 4 Examples/coin.clar Examples/bank.clar" }
+  publish:
+    if: github.ref_type == 'tag'
+    needs: try
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { merge-multiple: true, path: dist }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          [ "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' lakefile.toml)" ]
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --verify-tag --generate-notes

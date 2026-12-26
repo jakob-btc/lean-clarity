@@ -33,6 +33,9 @@ structure Options where
   /-- The folder for a proof that Lean checks. -/
   proof : Option String := none
 
+/-- The same as in `lakefile.toml`. -/
+def version := "0.3.1"
+
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
        clarity prove   [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
@@ -43,12 +46,12 @@ which settings it can choose, and everything it could change.
 explore says how each function can end: the results, when each comes about, what is then written and moved, and what aborts.
 prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
 whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
-Or a private one whose name starts with test-, which must never return an error. See docs/guide.md.
+Or a private one whose name starts with test-, which must never return an error. See https://github.com/jakob-btc/lean-clarity/blob/main/docs/guide.md
   --function   for explore and --proof: only this one, as contract.function or by its name alone; can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
-  --proof      for prove: write Lean proofs for what is proved into this folder, and have Lean check them; works with `lake exe`.
+  --proof      for prove: write Lean proofs for what is proved into this folder, and have Lean check them; needs Lean, and `lake exe clarity`.
                A new folder, or one from before, inside the current one
   --runs       for prove: try this many random runs on every property, those it proves included; 0 for none
   --json       print the result as JSON"
@@ -374,6 +377,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
 
 def main (args : List String) : IO UInt32 := do
   let fail (e : String) : IO UInt32 := do IO.eprintln e; return 2
+  if args = ["--version"] then IO.println version; return 0
   let o ← match options {} args with
     | .ok o => pure o
     | .error e => return ← fail e
