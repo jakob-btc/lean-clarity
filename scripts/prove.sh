@@ -20,7 +20,13 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   cd $at/helped/lean; fees=$(ls *.fees.clar); cp $fees $fees.kept
   sed -i "s/(<= value u100)/(<= value u101)/" $fees; ! cmp -s $fees $fees.kept || exit 1
   cd - > /dev/null; if lake env lean $at/helped/lean/Proof.lean > $at/helped/changed.txt; then echo "Lean confirms a proof whose contract was changed"; exit 1; fi
-  grep -q "not shown" $at/helped/changed.txt' _ "$at"
+  grep -q "not shown" $at/helped/changed.txt || exit 1
+  # as text, for a contract of Clarity 2 whose tests have a public function that would break the property, with a helper about the block height
+  lake env .lake/build/bin/clarity prove --proof $at/old --function invariant-true-started harness/prove/old/Clarinet.toml > $at/old.txt || true
+  grep -q "invariant-true-started is proved, and Lean confirms it, with the help of" $at/old.txt || { cat $at/old.txt; exit 1; }
+  mkdir -p $at/mine; echo mine > $at/mine/a.clar
+  if lake env .lake/build/bin/clarity prove --proof $at/mine harness/prove/old/Clarinet.toml 2> /dev/null > /dev/null; then echo "--proof writes into any folder"; exit 1; fi
+  [ "$(ls $at/mine)" = a.clar ]' _ "$at"
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
@@ -31,7 +37,7 @@ for name, least in (("answers", {"proved": 47, "broken": 69}), ("all", {})):
     if name == "answers":
         lean = [a for a in answers if a.get("lean")]
         print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' and a['property'].startswith('invariant-') for a in answers)}")
-        if len(lean) < 23 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
+        if len(lean) < 24 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "broken", "unknown")}
     print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")

@@ -475,9 +475,10 @@ partial def go (g : MVarId) (known : Array Name) (fuel : Nat := 2000) : RunM Uni
       let gs ← on g (do evalTactic (← `(tactic| (cases $(mkIdent r):ident <;> try trivial))))
       for g in gs do
         let gs ← on g (do evalTactic (← `(tactic| (
-          simp only [Out.then_ok, Out.then_ret] at $(mkIdent h):ident
-          have $(mkIdent (Name.mkSimple s!"typed{h}")) := ($(mkIdent h)).typed
-          have $(mkIdent (Name.mkSimple s!"holds{h}")) := ($(mkIdent h)).holds))))
+          -- nothing is known of a call that aborts
+          try simp only [Out.then_ok, Out.then_ret] at $(mkIdent h):ident
+          try (have $(mkIdent (Name.mkSimple s!"typed{h}")) := ($(mkIdent h)).typed
+               have $(mkIdent (Name.mkSimple s!"holds{h}")) := ($(mkIdent h)).holds)))))
         for g in gs do go g known (fuel - 1)
       return
     if let some i := whole then

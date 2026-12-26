@@ -79,17 +79,6 @@ where fields : Shape → List String
 
 def sameFn (f g : FnDef) : Bool := reprStr f == reprStr g
 
-/-- The order in which they can be deployed: each after those that it uses. -/
-def inOrder (w : World) : World := Id.run do
-  let mut out : World := []
-  let mut left := w
-  for _ in w do
-    let ready := left.filter fun c => (below w c.id).all fun p => p = c.id || out.any (·.id = p) || !w.any (·.id = p)
-    let ready := if ready.isEmpty then left else ready
-    out := out ++ ready
-    left := left.filter fun c => !ready.any (·.id = c.id)
-  return out
-
 structure File where
   path : String
   id : Principal
@@ -146,7 +135,7 @@ def written (w : World) (files : List File) (all : List Property) : String := Id
   let (qs, follow) := (qs.map (·.1), follow.map (·.1))
   let cells := (qs.flatMap fun q => ((about w q).map (·.cells)).getD []).eraseDups
   -- it only matters who acts if a formula says something of these contracts' own balances, so mostly there is no need
-  let inside := if cells.any fun | .ft .. | .stx | .nft .. => true | _ => false then inside w else []
+  let inside := if cells.any fun | .ft .. | .nft .. => true | _ => false then inside w else []
   let act := if inside.isEmpty then "true" else "false"
   let still := quiet w cells inside.isEmpty
   let loud : List Fn := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub && !still.contains (c.id, n) then some (c.id, n) else none
@@ -154,7 +143,7 @@ def written (w : World) (files : List File) (all : List Property) : String := Id
   let ps' := list ps
   let mut out := ["import Clarity.Auto", "",
     "/-!", "Written by `clarity prove --proof`. For each property, the last theorems say: in every state that the chain can get to, from the deployment",
-    "of the contracts in `world` on, and whatever the other contracts `o` are, a call of the property returns `true`, for all arguments of its types.", "-/", "open Clarity", "set_option maxHeartbeats 4000000", "set_option maxRecDepth 100000", "set_option linter.unusedSimpArgs false", "set_option linter.unusedSectionVars false", ""]
+    "of the contracts in `world` on, in this order and with nothing in between, and whatever the other contracts `o` are, a call of the property returns `true`, for all arguments of its types.", "-/", "open Clarity", "set_option maxHeartbeats 4000000", "set_option maxRecDepth 100000", "set_option linter.unusedSimpArgs false", "set_option linter.unusedSectionVars false", ""]
   for (f, c) in files.zip cs do out := out ++ [s!"clarity_contract {c} from {text f.path} at {text f.id.text} version {f.version}"]
   out := out ++ [s!"clarity_world world := {list cs}", ""]
   for (q, p) in qs.zip ps ++ follow.zip ds do out := out ++ [s!"clarity_formula {p} := world {text q.self.text} {text q.called}"]

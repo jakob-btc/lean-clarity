@@ -48,7 +48,8 @@ Or a private one whose name starts with test-, which must never return an error.
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
-  --proof      for prove: write Lean proofs for what is proved into this folder, and have Lean check them; works with `lake exe`
+  --proof      for prove: write Lean proofs for what is proved into this folder, and have Lean check them; works with `lake exe`.
+               A new folder, or one from before, inside the current one
   --runs       for prove: try this many random runs on every property, those it proves included; 0 for none
   --json       print the result as JSON"
 
@@ -229,17 +230,39 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
 /-- What Lean said of the proofs: the properties that it confirms, or why there are none. -/
 abbrev Confirmed := Except String (List Prove.Property)
 
+/-- Only a folder that is new, empty or from an earlier run: nothing else may be overwritten. -/
+def clear (dir : String) : IO (Option String) := do
+  if (System.FilePath.mk dir).isAbsolute || (dir.splitOn "/").contains ".." then return some "--proof takes a folder inside the current one, written without `..`"
+  let at_ : System.FilePath := dir
+  if ← at_.pathExists then
+    unless ← at_.isDir do return some s!"{dir} isn't a folder"
+    if !(← at_.readDir).isEmpty && !(← (at_ / "Proof.lean").pathExists) then return some s!"{dir} has other files in it; give --proof a new folder"
+  IO.FS.createDirAll dir
+  IO.FS.writeFile (at_ / "Proof.lean") "-- nothing was proved\n"
+  if ← (at_ / "lean.txt").pathExists then IO.FS.removeFile (at_ / "lean.txt")
+  return none
+
+/-- A state to deploy in, which `Reached` allows: only the deployers have STX. -/
+def start (w : World) : State :=
+  let who := (w.map fun c => match c.id with | .contract a _ => Principal.standard a | p => p).eraseDups
+  { Prove.first with stx := fun p => if who.contains p then 100000000000000 else 0, stxSupply := 100000000000000 * who.length }
+
 /-- Write the proof for these properties and helpers into a folder, and have Lean check it. `texts` are the contracts as they were read, with their tests. -/
-def confirm (dir : String) (world : World) (texts : List (Principal × Nat × String)) (names : Show.Names) (proved : List Prove.Property) (helpers : List Prove.Helper) : IO Confirmed := do
+def confirm (dir : String) (world : World) (texts : List (Principal × Nat × String)) (proved : List Prove.Property) (helpers : List Prove.Helper) : IO Confirmed := do
   let mut hs : List Prove.Helper := []
   for h in helpers do unless hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
   let mut files : List Write.File := []
   let mut again : World := []
-  IO.FS.createDirAll dir
-  for c in Write.inOrder world do
+  for c in Prove.inOrder world do
     let some (_, v, src) := texts.find? (·.1 = c.id) | continue
-    let mine := (hs.zipIdx 1).filter (·.1.self = c.id)
-    let text := src ++ String.join (mine.map fun (h, i) => s!"\n(define-read-only (invariant-helper-{i}{String.join ((h.fn.params.zip h.fn.types).map fun (n, t) => s!" ({n} {Write.shape t})")})\n  {Show.expr { names with self := h.self } h.fn.body})\n")
+    -- every name in full, and without the short name for its own address, which needs Clarity 4
+    let body (h : Prove.Helper) : String :=
+      let s := Show.expr { short := Principal.text, self := .standard 0, exact := true } h.fn.body
+      if v < 3 then s.replace "tenure-height" "block-height" else s
+    let mine := (hs.zipIdx 1).filter (·.1.self = c.id) |>.map fun (h, i) =>
+      s!"\n(define-read-only (invariant-helper-{i}-of-clarity-prove{String.join ((h.fn.params.zip h.fn.types).map fun (n, t) => s!" ({n} {Write.shape t})")})\n  {body h})\n"
+    -- one that can't be written down is left out, and then Lean says what doesn't hold without it
+    let text := src ++ String.join (mine.filter fun h => (Parse.contract c.id v (src ++ h)).toOption.isSome)
     let path := s!"{dir}/{c.id.text}.clar"
     IO.FS.writeFile path text
     files := files ++ [⟨path, c.id, v⟩]
@@ -247,7 +270,7 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
     | .ok k => again := again ++ [k]
     | .error e => return .error s!"{path}: {e}"
   -- otherwise there would be no state to say something about, and every theorem would hold
-  unless World.deployAll again 14 again Prove.first matches .ok .. do return .error "the model can't deploy the project by itself"
+  unless World.deployAll again 14 again (start again) matches .ok .. do return .error "the model can't deploy the project by itself"
   let given (q : Prove.Property) : Bool := world.any fun c => c.id = q.self && (lookup c.fns q.called).isSome
   let qs := (Prove.properties again).filter fun q => !q.isTest && (!given q || proved.any fun r => r.self = q.self && r.called = q.called)
   let file := s!"{dir}/Proof.lean"
@@ -273,6 +296,7 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
 
 /-- Exits with 1 if a property is broken, and with 0 if there are only some that it doesn't know about. -/
 def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principal × Nat × String) := []) : IO UInt32 := do
+  if let some dir := o.proof then if let some e ← clear dir then IO.eprintln e; return 2
   let all := Prove.properties world
   if all.isEmpty then IO.eprintln "no properties found"; return 2
   -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
@@ -295,7 +319,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
   let asked := proved.filter fun q => !q.isTest && (o.only.isEmpty || o.only.any fun f => f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}")
   let checked : Option Confirmed ← match o.proof with
-    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts names asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
+    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
   let confirmed (q : Prove.Property) : Bool := match checked with | some (.ok l) => l.any fun r => r.self = q.self && r.called = q.called | _ => false
   if o.json then
@@ -391,7 +415,8 @@ def main (args : List String) : IO UInt32 := do
     if o.proof.isSome then for (s, r) in results do if let .ok c := r then
       let beside : System.FilePath := (s.path.dropEnd 5).toString ++ ".tests.clar"
       let tests ← if ← beside.pathExists then IO.FS.readFile beside else pure ""
-      texts := texts ++ [(c.id, s.version.getD 4, (← IO.FS.readFile s.path) ++ "\n" ++ tests)]
+      -- public functions for tests aren't deployed, so nobody can call them
+      texts := texts ++ [(c.id, s.version.getD 4, (← IO.FS.readFile s.path) ++ "\n" ++ tests.replace "(define-public" "(define-private")]
     return ← prove_ o (results.filterMap (·.2.toOption)) (results.any fun (s, r) => !s.needed && !r.toOption.isSome) texts
   if o.explore then return ← explore_ o world (results.filter (!·.1.needed))
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))

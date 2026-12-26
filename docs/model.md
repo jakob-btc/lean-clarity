@@ -93,13 +93,14 @@ In a second trial, others wrote 64 properties without knowing the tool: 40 for t
 It now proves 24 and breaks 12. For 24 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
 The tool was improved after the first run, which answered 26 of them, so expect less on your own contracts.
 
-Of the 41 properties that it proved in these two trials, Lean [confirms](guide.md#have-lean-check-the-answer) 37. The other four are about
-two projects with very large functions.
+Of the 41 properties that it proved in these two trials, Lean [confirms](guide.md#have-lean-check-the-answer) 37. The other four are in
+two projects: one is too large, and the other can't be deployed in the model without a contract of the chain itself.
 
 ## What `clarity prove` takes for granted
 
 If Lean confirms an answer, only the first point is left, and what the theorem itself says. It covers calls from any sender except the
-project's own contracts, and deployment in one go.
+project's own contracts, which can't send transactions. It says nothing of calls and blocks between the deployments of the project's
+contracts, or of another order. For these, there is only what `clarity prove` says.
 
 - What the model does is what the VM does, apart from the differences below.
 - `Clarity.Explore` lists every way in which a function can end, and `Clarity.Prove` refutes only what can't be. Neither is proven. Both are

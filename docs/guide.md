@@ -157,11 +157,16 @@ lake exe clarity prove --proof proofs Clarinet.toml
 
 Then you no longer have to trust `clarity prove`, only Lean, [the model](model.md) and what the theorem says. `proofs/Proof.lean` ends with one
 theorem for each property: in every state that the chain can get to from the deployment on, whatever other contracts there are, a call of
-the property returns `true`. Next to it are the contracts that it is about, together with their properties. The command replaces these files.
+the property returns `true`. Here, the contracts are deployed one after the other, in the order of the list `world`, with nothing in between.
+Next to the proof are the contracts that it is about, together with their properties. The folder must be a new one, or one from an earlier run,
+whose files are replaced.
 
-A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, and
-where it matters what has changed in the middle of a call to another contract. Properties that start with `test-` aren't written for Lean yet.
-Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties.
+A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
+where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
+confirmation. Properties that start with `test-` aren't written for Lean yet.
+
+Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It
+leaves out the others that they may rely on, so name those, too.
 
 ### Properties about calls
 
