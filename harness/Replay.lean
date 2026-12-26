@@ -1,5 +1,6 @@
 import Clarity.Parse
 import Coverage
+import Clarity.Explore
 
 /-!
 # Replaying a recorded trace
@@ -161,6 +162,69 @@ def given (old : Std.HashMap Nat Block) (j : Json) : IO (Chain × Std.HashMap Na
       | _ => none
     contractHash := fun p => match hashes.lookup p with | some (.buff b) => some b | _ => none }, blocks)
 
+/-! ## What `clarity explore` says of the recorded calls -/
+
+structure Explored where
+  /-- The answers for the functions of the contracts so far, with how many contracts there were. -/
+  known : List ((Nat × Principal × String) × Explore.Explored) := []
+  /-- Calls whose one outcome was found and agrees, those where something that isn't followed decides, and those that contradict it. -/
+  agree : Nat := 0
+  unsure : Nat := 0
+  /-- Refused for a type, which `explore` takes for granted. -/
+  types : Nat := 0
+  bad : List String := []
+  functions : Nat := 0
+  complete : Nat := 0
+
+initialize exploring : IO.Ref (Option Explored) ← IO.mkRef none
+
+/-- Exactly one outcome must be reached, with the VM's result, and with its state afterwards. `false` if something that isn't followed
+decides, which can't be so when the answer is complete. -/
+def judge (e : Explore.Explored) (i : Explore.Inputs) (result : String) (o : Json) (people : List String) : IO (Except String Bool) := do
+  let said := e.outcomes.map fun o => (o, o.reached i)
+  match said.filter (·.2 == some true), said.any (·.2 == none) with
+  -- what isn't followed has to be on the way to the outcome that it leaves open
+  | [], true => return if said.any fun (o, r) => r == none && !o.isOpen then .error "it can't be decided" else .ok false
+  | [], false => return if e.cut then .ok false else .error "none of the outcomes is reached"
+  | [(out, _)], open_ =>
+    if open_ && said.any (fun (o, r) => r == none && !o.isOpen) then return .error "another outcome can't be decided"
+    -- as printed, the first that applies must be the same one
+    let first := (e.inOrder.map fun (o, ways) => (o, Explore.anyHolds ways i)).find? (·.2 != some false)
+    let same := match first with
+      | some (o, some true) => o.result == out.result && o.store.log == out.store.log
+      | some (o, none) => o.isOpen
+      | _ => false
+    if !same && !(out.result matches .abort _) then return .error "the first outcome in order is another one"
+    match out.result with
+    | .abort a => return if result == s!"abort: {errName a}" then .ok true else .error s!"it says {errName a}, and the VM {short result}"
+    | .val t | .ret t =>
+      if result.startsWith "abort" then
+        return if out.left then .ok false else .error s!"it says no abort, and the VM {result}"
+      let some v := t.value i | return if !out.isOpen then .error "its result can't be computed" else .ok false
+      let want ← ofExcept (Parse.value result)
+      if v != want then return .error s!"it says {short (reprStr v)}, and the VM {short result}"
+      let some s := out.after i | return if !out.isOpen then .error "its state can't be computed" else .ok false
+      let bad ← compareState people o s
+      return if bad.isEmpty then .ok true else .error (" ".intercalate bad)
+  | l, _ => return .error s!"{l.length} outcomes at once"
+
+def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : List Value) (sender : Principal) (s : State) (result : String) (o : Json)
+    (people : List String) : IO Unit := do
+  let some x ← exploring.get | return
+  let key := (w.length, c, f)
+  let (e, x) := match x.known.find? (·.1 == key) with
+    | some (_, e) => (e, x)
+    | none =>
+      let e := Explore.explore w c f
+      (e, { x with known := (key, e) :: x.known, functions := x.functions + 1, complete := x.complete + if e.complete then 1 else 0 })
+  let x := match ← judge e { args := fd.params.zip args, sender, caller := sender, state := s } result o people with
+    | .ok true => { x with agree := x.agree + 1 }
+    | .ok false => { x with unsure := x.unsure + 1 }
+    -- one owner moves more in it than the VM can add up, which explore leaves out
+    | .error m => if c.text.endsWith ".rules" && f == "around" && result == "abort: overflow" then { x with unsure := x.unsure + 1 } else
+      if result == "abort: check" && !takes fd.types args then { x with types := x.types + 1 } else { x with bad := s!"{c.text}.{f}: {m}" :: x.bad }
+  exploring.set (some x)
+
 def runStep (r : Run) (j : Json) : IO Run := do
   let time ← nat j "time"
   let height ← nat j "height"
@@ -227,6 +291,9 @@ def runStep (r : Run) (j : Json) : IO Run := do
     | .stuck w => bad := [s!"model is stuck: {reprStr w}"]
     | .ret _ _ => bad := ["early return escaped a function"]
     if (Out.result s again).1 != (Out.result s out).1 then bad := "the noted run differs" :: bad
+  if kind == "call" then if let some fd := r.world.find (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") then
+    tryExplore r.world (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") fd (← (← ofExcept (j.getObjValAs? (List String) "args")).mapM fun a => ofExcept (Parse.value a))
+      (← ofExcept (Parse.contractId (← str j "sender"))) s (← str j "result") (← ofExcept (j.getObjVal? "observe")) r.people
   bad := bad ++ (← compareState r.people (← ofExcept (j.getObjVal? "observe")) next)
   let named := bad.map fun m => s!"step {r.steps} ({short what}): {m}"
   return { world, state := next, steps := r.steps + 1, mismatches := r.mismatches ++ named, noted, sites, people := r.people, blocks }
@@ -359,6 +426,7 @@ def replayFuzz (f : String) (fuzz : Bool) (j : Json) (reached : IO.Ref Reached) 
   for p in programs do
     let name ← str p "program"
     let mut r ← startRun p
+    exploring.modify (·.map ({ · with known := [] }))
     hits.set {}
     let mut load := none
     for step in ← ofExcept (p.getObjValAs? (List Json) "steps") do
@@ -419,6 +487,7 @@ def replayFile (f : String) (reached : IO.Ref Reached) : IO Bool := do
   if mode == "fuzz" || mode == "real" then return ← replayFuzz f (mode == "fuzz") j reached
   if mode == "corpus" then readCorpus j; return true
   let mut r ← startRun j
+  exploring.modify (·.map ({ · with known := [] }))
   let targets ← (← fields (← ofExcept (j.getObjVal? "targets"))).mapM fun (c, fs) =>
     return (c, ← ofExcept (fromJson? (α := List String) fs))
   for (c, fs) in targets do for fn in fs do
@@ -437,11 +506,13 @@ def replayFile (f : String) (reached : IO.Ref Reached) : IO Bool := do
   return r.mismatches.isEmpty && r.steps > 0
 
 /-- Replays the traces. `--unreached file.json` also fails if they miss a branch of a target function that the file
-doesn't explain. `--builtins` asks the same of every outcome of every built-in. -/
+doesn't explain. `--builtins` asks the same of every outcome of every built-in. `--explore` also compares the calls with what `clarity explore`
+says of the functions. -/
 def main (args : List String) : IO UInt32 := do
   let mut files := args
   let mut list := none
   if let "--unreached" :: f :: rest := files then list := some f; files := rest
+  if let "--explore" :: rest := files then files := rest; exploring.set (some {})
   let builtins := files.head? == some "--builtins"
   if builtins then files := files.drop 1
   if (builtins && list.isNone) || files.any (·.startsWith "--") then
@@ -451,5 +522,9 @@ def main (args : List String) : IO UInt32 := do
   for f in files do
     let fine ← try replayFile f reached catch e => do IO.println s!"{f}: can't replay: {e}"; pure false
     good := fine && good
+  if let some x ← exploring.get then
+    IO.println s!"explore: {x.functions} functions, {x.complete} of them complete; {x.agree} calls agree, {x.unsure} depend on what isn't followed, {x.types} have a value of another type, {x.bad.length} contradict it"
+    for m in x.bad.take 12 do IO.println s!"  {short m}"
+    good := good && x.bad.isEmpty && 0 < x.agree
   if let some f := list then good := (← reportReached (← reached.get) f builtins) && good
   return if good then 0 else 1

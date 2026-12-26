@@ -8,3 +8,4 @@ first=${1:-1}; seeds=${2:-8}; programs=${3:-25}
 record harness/out/fuzz < <(for i in $(seq "$first" $((first + seeds - 1))); do echo "$i harness/fuzz.mjs $i $programs"; done)
 grep -hE '^(seed|calls:|  (refused|unknown))' harness/out/fuzz/*.log
 replay harness/out/fuzz/*.json
+scripts/explore.sh harness/out/fuzz/*.json

@@ -50,6 +50,49 @@ The command uses the contracts that `clarinet` has downloaded for the project, i
 other tools, and `--lean` prints the start of a proof file. From a clone of this repository, `scripts/lean.sh lake exe clarity check …`
 runs it in Docker, for files inside the clone.
 
+## See every way a function can end
+
+**Experimental.** This also needs no proofs. It runs a function on unknown inputs and lists its results:
+
+```bash
+lake exe clarity explore --function bank.withdraw Clarinet.toml
+```
+
+```text
+bank
+  (withdraw amount)
+    (err u200)
+      when   (> amount balance)
+    (err u3)
+      when   (is-eq amount u0)
+    (err u1)
+      when   (< (ft-get-balance coin.coin current-contract) amount)
+    (ok true)
+      otherwise
+      writes (map-set balances {owner: tx-sender} {amount: (- balance amount)})
+             (var-set total (- (var-get total) amount))
+      moves  amount coin.coin from current-contract to tx-sender
+    aborts
+      underflow when (< (var-get total) amount)
+    where
+      balance = (default-to u0 (get amount (map-get? balances {owner: tx-sender})))
+```
+
+- **Read the results from the top.** The first one whose conditions hold is the one that happens, unless the function aborts.
+- **Storage and balances are those before the call.** `(later#1 …)` is what is there after an unfollowed step. `writes` lists only what no such
+  step may have changed since.
+- **`aborts`** says what sets each abort off, if the function gets that far. If nothing does at that point, it says which condition led there. `--json` has all the conditions.
+- **`not followed`** names what it left out or had to guess. Without it, the list is complete, apart from what is below. It doesn't follow calls
+  to contracts that aren't there or that the caller names, loops over more than 20 items or an unknown list, and what is too long to read.
+  A long call to another contract is shown as one step. All of these can also abort, and can change storage, even that of the contract that
+  makes the call: the VM lets another contract call back into it.
+
+It doesn't list aborts for cost, for a value of the wrong type, or because one owner moves more of a token in a transaction than the VM can
+add up. It takes for granted that balances add up to no more than the supply, and that a public function is called by someone else than
+its own contract, for someone else. Nothing here is proven, but it is [compared with the VM](model.md#real-contracts).
+
+Without `--function` it lists every public function. The option can be repeated, and then also takes read-only and private functions.
+
 ## Set up
 
 [Install Lean](https://lean-lang.org/install/), copy this repository's `lean-toolchain` next to your contracts, and add a

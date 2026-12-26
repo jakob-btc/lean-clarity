@@ -10,8 +10,8 @@ import os, pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX = (
-    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax"))
+EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE = (
+    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore"))
 
 BANK, COIN, OWNED, SPLIT, MARKET = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market"))
 
@@ -172,6 +172,43 @@ CHECKER = [
     ("map over several lists while deploying", "if hasChanged w c [] e then throw", "if hasChanged w c [] e && false then throw", ""),
 ]
 
+# What `clarity explore` says must break against the recorded calls.
+EXPLORING = [
+    ("explore: a transfer checks the balance before the amount", "both p (zero a) (value · (errT 3)) fun p => both p (eqT src dst) (value · (errT 2)) fun p => both p (ltT (balance p t src) a) (value · (errT 1)) fun p =>", "both p (ltT (balance p t src) a) (value · (errT 1)) fun p => both p (zero a) (value · (errT 3)) fun p => both p (eqT src dst) (value · (errT 2)) fun p =>", "| .ftTransfer t,"),
+    ("explore: a transfer doesn't reach the recipient", "(addT (balance p t dst) a)", "(balance p t dst)", "| .ftTransfer t,"),
+    ("explore: a burn leaves the supply", "(subT (supply p t) a)", "(supply p t)", "| .ftBurn t,"),
+    ("explore: an item goes to the wrong owner", "(someT dst)", "(someT src)", "| .nftTransfer t u,"),
+    ("explore: a missing item has another owner", "(value · (errT 1))) (value · (errT 3))", "(value · (errT 1))) (value · (errT 1))", "held (p : Path)"),
+    ("explore: anyone may send another's STX", "both p (eqT src h.sender)", "both p yes", "payStx (p : Path)"),
+    ("explore: a sum may be too large", "abortIf p (ltT (num maxUint) t) .overflow (value · t)", "value p t", "| .add, a :: r"),
+    ("explore: a difference may be negative", "abortIf p (ltT a b) .underflow (value · r)", "value p r", "| .sub, false"),
+    ("explore: division by zero", "abortIf p (zero b) .divByZero (value · r)", "value p r", "| .div, false"),
+    ("explore: a product fits because it is a number", "if t.head = .op .mul || t.head = .op .pow then", "if false then", "def bounds"),
+    ("explore: an unwrapped none is another abort", ".unwrapPanic fun", ".check fun", "| .unwrapPanic, [a]"),
+    ("explore: map-insert replaces", "(value · no) fun p", "(fun p => value (p.write (.map me n) k (someT v)) no) fun p", "| .mapInsert n t _"),
+    ("explore: map-delete says that it did nothing", "(isSomeT (entry n t k))", "(notT (isSomeT (entry n t k)))", "| .mapDelete n t"),
+    ("explore: a write under a key that may be the same is missed", "| none => iteT e v (go rest)", "| none => go rest", "def readCell"),
+    ("explore: a read skips the latest write", "if d ≠ c then go rest else", "if d ≠ c || rest.length = 2 then go rest else", "def readCell"),
+    ("explore: a condition comes out the other way", ".val (iteT c x y))]", ".val (iteT c y x))]", "def join"),
+    ("explore: joined ways forget what they needed", "(iteT c (more pa la quiet) (more pb lb quiet))", "(iteT c yes (more pb lb quiet))", "def join"),
+    ("explore: unwrap! runs its fallback only when it's needed", "thenRun (run h b p) fun p u => do\n      guessKind (p.settle t)\n      both p (full (p.settle t)) (fun p => value p (innerT (p.settle t))) (fun p => leave p u)", "both p (full (p.settle t)) (fun p => value p (innerT (p.settle t))) (fun p => thenRun (run h b p) fun p u => leave p u)", "| .unwrapE a b"),
+    ("explore: try! goes on after an error", "(fun p => leave p (if t.isResponse", "(fun p => value p (if t.isResponse", "| .tryE a"),
+    ("explore: an allowance for STX is never exceeded", "(i, ltT l total)", "(i, no)", "def closeAllowed"),
+    ("explore: what isn't covered may leave", "(128, ltT (num 0) total)", "(128, no)", "def closeAllowed"),
+    ("explore: a condition is dropped though nothing implies it", "if follows size before (rest.map (·.1)) f.1 then", "if rest.length = 1 || follows size before (rest.map (·.1)) f.1 then", "def Explored.inOrder"),
+    ("explore: a comparison is off by one", "if v then [((linear b).add (linear a) (-1)).add { const := 1 } (-1)]", "if v then [((linear b).add (linear a) (-1)).add { const := 2 } (-1)]", "def constraint"),
+    ("explore: a field is there if its tuple is", "if a.isResponse = some false then isSomeT a else plain", "isSomeT a", "partial def isSomeT"),
+    ("explore: what a public function moved counts though it aborted", "(if k = .priv then q else { q with store := p.store }, End.abort e)", "(q, End.abort e)", "settleAll (k"),
+    ("explore: an error keeps what was written", "{ q with store := p.store } (opT .mkErr", "q (opT .mkErr", "settleAll (k"),
+    ("explore: storage stays as it was during an unfollowed call", "| .unseen n :: _ => at_ n", "| .unseen _ :: rest => go rest", "def readCell"),
+    ("explore: storage stays as it was during a loop", "if cells.contains c then at_ n else go rest", "go rest", "def readCell"),
+    ("explore: the supply of STX stays as it was during an unfollowed call", "| .unseen _ => false", "| .unseen _ => true", "| .stxSupply, _"),
+    ("explore: a number of an unknown type is small", "if t.type = some .int then [", "if true then [", "def bounds"),
+    ("explore: what isn't less is more", "if !isNumber a then [] else if v then [(linear b).add (linear a) (-1)] else [((linear a).add (linear b) (-1)).add { const := 1 } (-1)]", "if !isNumber a then [] else if v then [(linear b).add (linear a) (-1)] else [((linear a).add (linear b) (-1)).add { const := 2 } (-1)]", "| .op .le, [a, b]"),
+    ("explore: a quotient is one too low", "Lin.add { const := (n : Int) - 1 } q n", "Lin.add { const := (n : Int) - 2 } q n", "def bounds"),
+    ("explore: a remainder is one too low", ".add { const := 1 } (-1)]", ".add { const := 2 } (-1)]", "| some .uint, .op .mod"),
+]
+
 
 def planted(folder, file, old, new, anchor):
     text = (folder / file).read_text()
@@ -194,6 +231,9 @@ def run(kind, name, file, old, new, anchor, folder, target):
         (repo / folder / file).write_text(planted(repo / folder, file, old, new, anchor))
         if kind == "proof":
             cmd = f"lake build {target}"
+        elif kind == "explore":
+            # `Tests.lean` tries every small number
+            cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
@@ -203,18 +243,21 @@ def run(kind, name, file, old, new, anchor, folder, target):
             where = sorted({l.split("Building ")[1].split()[0] for l in out.splitlines() if l.startswith("✖")})
             # A broken build is not a caught bug: a proof file must be what failed, or everything must pass.
             planted_ok = f"{target}.Contracts" not in where and bool(where) == (r.returncode != 0)
+        elif kind == "explore":
+            where = [l.split(": ", 1)[1][:90] for l in out.splitlines() if l.startswith("  S")][:1]
+            planted_ok = bool(where)
         else:
             where = [l for l in out.splitlines() if "mismatches" in l and " 0 mismatches" not in l][:1]
             # A broken build or a crash is not a caught bug either: a comparison must have found a difference, or a broken
             # parser must have refused a contract.
             planted_ok = bool(where) or file == PARSE and "can't replay" in out
-        return name, r.returncode != 0, planted_ok, ", ".join(where) or out.strip()[-200:]
+        return name, r.returncode != 0 or kind == "explore" and bool(where), planted_ok, ", ".join(where) or out.strip()[-200:]
 
 
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [("replay", n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("explore" if f == EXPLORE else "replay", n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:
@@ -232,4 +275,4 @@ def main(proofs, replays=(), folder=".", target="Examples"):
 
 if __name__ == "__main__":
     main(CONTRACT + CONTROLS, ((EVAL, MODEL), (BUILTINS, BUILTIN), (PARSE, PARSER), (CHECK, CHECKER),
-                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING)))
+                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING), (EXPLORE, EXPLORING)))

@@ -1,5 +1,6 @@
 import Clarity.Report
 import Clarity.Parse
+import Show
 
 /-!
 # The command `clarity`
@@ -22,12 +23,18 @@ structure Options where
   version : Option Nat := none
   lean : Bool := false
   json : Bool := false
+  explore : Bool := false
+  /-- Only these functions, each as `contract.function` or by its name alone. -/
+  only : List String := []
 
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
+       clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
        clarity --lean  [--deployer SP…] [--clarity 1-7] <Clarinet.toml | contract.clar …>
 
 check says which contracts the model can run, and for each public function who can call it, whose tokens and STX it can move,
 which settings it can choose, and everything it could change.
+explore says how each function can end: the results, when each comes about, what is then written and moved, and what aborts.
+  --function   only this one, as contract.function or by its name alone; this can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
@@ -41,7 +48,9 @@ partial def options (o : Options) : List String → Except String Options
     | none => .error usage
   | "--lean" :: rest => options { o with lean := true } rest
   | "--json" :: rest => options { o with json := true } rest
+  | "--function" :: f :: rest => options { o with only := o.only ++ [f] } rest
   | "check" :: rest => options o rest
+  | "explore" :: rest => options { o with explore := true } rest
   | f :: rest => if f.startsWith "-" then .error usage else options { o with files := f :: o.files } rest
 
 def unquote (s : String) : String := (s.replace "\"" "").replace "'" ""
@@ -172,6 +181,29 @@ def Style.json (y : Style) (opened : List Cell) (a : Findings) : Lean.Json :=
 def answers (w : World) (c : Contract) : List (String × Findings) :=
   c.fns.filterMap fun (n, f) => if f.kind = .pub then some (n, report w c.id n) else none
 
+def explore_ (o : Options) (world : World) (results : List (Source × Except String Contract)) : IO UInt32 := do
+  let wanted (s : Source) (f : String) := o.only.isEmpty || o.only.contains f || o.only.contains s!"{s.name}.{f}"
+  let mut found := false
+  let mut all : List Lean.Json := []
+  for (s, r) in results do match r with
+    | .error e =>
+      if o.json then all := all ++ [.mkObj [("contract", .str s.name), ("error", .str e)]] else IO.println s!"✗ {s.name} ({s.path}): {e}\n"
+    | .ok c =>
+      let y : Style := { world, self := c.id }
+      let fns := c.fns.filter fun (f, fd) => wanted s f && (fd.kind = .pub || !o.only.isEmpty)
+      unless fns.isEmpty do
+        found := true
+        let told := fns.map fun (f, fd) => (f, fd, Explore.explore world c.id f)
+        if o.json then all := all ++ [.mkObj [("contract", .str s.name), ("functions", .mkObj (told.map fun (f, _, e) => (f, Show.json y.short c.id e)))]] else
+        IO.println s.name
+        for (f, fd, e) in told do
+          IO.println s!"  {Show.paren (f :: fd.params)}"
+          for l in Show.lines y.short c.id e do IO.println l
+          IO.println ""
+  if o.json then IO.println (Lean.Json.arr all.toArray).pretty
+  if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
+  return if results.all (·.2.toOption.isSome) then 0 else 1
+
 def main (args : List String) : IO UInt32 := do
   let fail (e : String) : IO UInt32 := do IO.eprintln e; return 2
   let o ← match options {} args with
@@ -209,6 +241,7 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"clarity_world world := [{", ".intercalate names}]"
     return 0
   for (s, r) in results do if let (true, .error e) := (s.needed, r) then IO.eprintln s!"{s.path} can't be used, so calls to it aren't followed: {e}"
+  if o.explore then return ← explore_ o world (results.filter (!·.1.needed))
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
   let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])
   if o.json then

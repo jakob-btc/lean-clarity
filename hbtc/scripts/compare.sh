@@ -10,3 +10,4 @@ record hbtc/harness/out < <(
   echo "ast harness/ast.mjs hbtc/harness/contracts.json"
   for i in $(seq "$seeds"); do echo "hbtc-$i hbtc/harness/record.mjs $i $steps"; done)
 replay --unreached hbtc/harness/unreached.json hbtc/harness/out/*.json
+scripts/explore.sh hbtc/harness/out/hbtc-*.json
