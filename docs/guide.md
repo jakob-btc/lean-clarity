@@ -152,7 +152,8 @@ What a call does, or who can do something, takes a private function whose name s
 ```
 
 `any-call` stands for a call of any public function of the project, with any arguments, by whoever runs the test. Define it exactly as
-above and use it once, in the test itself, not inside `as-contract`. Rendezvous has nothing like it, and would only see that nothing happens.
+above and use it once, in the test itself, not inside `as-contract` or
+`restrict-assets?`. Rendezvous has nothing like it, and would only see that nothing happens.
 
 - **Proved:** no one can make the test fail, whatever its arguments, from any state that the proved `invariant-` properties allow. If "don't
   know" names a state that can't come about, write an `invariant-` that says so.

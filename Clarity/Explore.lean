@@ -1001,7 +1001,7 @@ partial def run (h : Here) (e : Expr) (p : Path) : M Ends := do
       branch p (isOkT t) (fun p => with_ n (innerT (p.settle t)) b p) (fun p => with_ m (innerErrT (p.settle t)) c p)
   | .call f es => match h.any with
     | some a => if f ≠ "any-call" then runArgs h es p fun p as => callFn h false h.self f as p else
-      -- it is a call by whoever runs the test
+      -- it is a call by whoever runs the test, and `any-call` in another contract is a function like any other
       if h.sender != sender || h.caller != caller then modify ({ · with cut := true }); return [] else match a with
       | .state log => value { p with store.log := log } yes
       | .call q g sender caller as =>
@@ -1129,8 +1129,7 @@ partial def callFn (h : Here) (inter : Bool) (q : Principal) (f : String) (as : 
     modify fun g => { g with fuel := g.fuel - (min g.fuel 4000 - g'.fuel) }
     -- one that does nothing but call others is no shorter as a step
     return ← whole h inter fd.kind q f as p
-  -- `any-call` in another contract is a function like any other
-  let inside : Here := { h with self := q, asked := false, any := if inter then none else h.any, caller := if inter then lit (.principal h.self) else h.caller, env := fd.params.zip as
+  let inside : Here := { h with self := q, asked := false, caller := if inter then lit (.principal h.self) else h.caller, env := fd.params.zip as
                                 depth := if inter then h.depth + 1 else h.depth }
   let rs ← run inside fd.body p
   if fd.kind != .pub then

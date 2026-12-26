@@ -707,9 +707,9 @@ def anyCall (c : Contract) : Bool := match lookup c.fns "any-call" with
 /-- How often an expression names `any-call`. -/
 partial def asks (e : Expr) : Nat := (if e matches .call "any-call" _ then 1 else 0) + ((children e).map asks).sum
 
-/-- Does it name `any-call` where the contract acts as itself? -/
+/-- Does it name `any-call` where the contract acts as itself, or where what is moved is held against a limit? `touches` doesn't see that. -/
 partial def asksAs (e : Expr) : Bool := match e with
-  | .asContract .. | .asSelf _ => 0 < asks e
+  | .asContract .. | .asSelf _ | .restrict .. => 0 < asks e
   | _ => (children e).any asksAs
 
 /-- That the test passes if `any-call` turns the storage `log` into `log'`. -/
@@ -779,7 +779,7 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
   let bodies := (reached s.w 2000 [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
   let n := asks q.fn.body
   if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
-  if asksAs q.fn.body then return (some ("the test itself, which may not use any-call as the contract", []), done)
+  if asksAs q.fn.body then return (some ("the test itself, which may not use any-call in as-contract or restrict-assets?", []), done)
   if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
   let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
   let matter := all.filter fun x =>
