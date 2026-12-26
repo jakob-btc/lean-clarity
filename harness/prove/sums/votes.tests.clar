@@ -51,13 +51,23 @@
 (define-read-only (code-of (k (buff 1))) (default-to u0 (map-get? codes k)))
 (define-private (sum-of-code-of) u0)
 (define-read-only (invariant-false-short-codes) (is-eq (var-get coded) (sum-of-code-of)))
-;; a sum of sums
 (define-read-only (stock-of (id uint)) (default-to u0 (map-get? stock id)))
 (define-private (sum-of-stock-of) u0)
-(define-read-only (all-for-each (id uint)) (if (is-some (map-get? stock id)) (sum-of-stock-of) u0))
-(define-private (sum-of-all-for-each) u0)
-(define-read-only (invariant-false-sum-of-sums) (is-eq (sum-of-all-for-each) u0))
 ;; written in another way, it isn't a sum
 (define-private (sum-of-vote-of) (+ u0 u0))
 (define-read-only (vote-of (who principal)) (default-to u0 (map-get? weights who)))
 (define-read-only (invariant-false-not-quite) (is-eq (sum-of-vote-of) u0))
+(define-read-only (as-voted (seat uint)) (if (is-some (map-get? seats seat)) (sum-of-vote-of) u0))
+(define-private (sum-of-as-voted) u0)
+(define-read-only (invariant-false-not-quite-inside) (is-eq (sum-of-as-voted) u0))
+;; both may be the same entry
+(define-read-only (invariant-true-stocked) (is-eq (var-get stocked) (sum-of-stock-of)))
+(define-read-only (invariant-false-no-two-have-more) (not (var-get two-have-more)))
+;; an entry that is gone no longer counts
+(define-read-only (has-mark (who principal)) (if (is-some (map-get? marks who)) u1 u0))
+(define-private (sum-of-has-mark) u0)
+(define-read-only (invariant-false-marks-stay) (is-eq (sum-of-has-mark) (var-get marked)))
+;; a sum of sums
+(define-read-only (mark-and-stock (who principal)) (if (is-some (map-get? marks who)) (+ u1 (sum-of-stock-of)) u0))
+(define-private (sum-of-mark-and-stock) u0)
+(define-read-only (invariant-false-sum-of-sums) (is-eq (sum-of-mark-and-stock) (sum-of-has-mark)))

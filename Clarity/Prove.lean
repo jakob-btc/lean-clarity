@@ -321,6 +321,10 @@ def isSum (n : String) (f : FnDef) : Bool := n.startsWith "sum-of-" && f.kind !=
 
 def summedBy (name : String) : String := (name.drop "sum-of-".length).toString
 
+/-- Is this meant to be a sum? One that is written differently is refused, since it would be taken for what the source says. -/
+def likeSum (w : World) (p : Principal) (n : String) : Bool :=
+  n.startsWith "sum-of-" && (w.find p n).any fun f => isSum n f || f.params.isEmpty && (w.find p (summedBy n)).isSome
+
 /-- What `sum-of-f` stands for. This makes sure that it is a sum of finitely many entries, and that each write changes only one of them. -/
 def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
   let called := summedBy name
@@ -330,7 +334,7 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
   let unknowns := (fd.params.zip fd.types).map fun (n, t) => app (.input s!"{name} {n}") [] (some (match t with | .trait _ => .principal | t => t))
   let run (log : List Entry) := (Explore.run { w, self := p, sender, caller, env := fd.params.zip unknowns } fd.body { store := { log } }).run { fuel := budget }
   let (ends, g) := run []
-  if (reached w 2000 [(p, called)] []).any fun (q, n) => (w.find q n).any (isSum n) then throw s!"{called} may not use a sum itself"
+  if (reached w 2000 [(p, called)] []).any fun (q, n) => likeSum w q n then throw s!"{called} may not use a sum itself"
   if ends.any (!·.1.store.log.isEmpty) then throw s!"{called} may not change anything"
   if g.cut || !g.gaps.isEmpty || !g.steps.isEmpty || !g.long.isEmpty then throw s!"{called} can't be followed"
   if ends.any (·.2 matches .abort _) then throw s!"{called} may abort"
@@ -361,8 +365,7 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
 /-- The sums that a function may ask for. -/
 def sumsIn (w : World) (p : Principal) (f : String) : List (Except String Sum) :=
   (reached w 2000 [(p, f)] []).filterMap fun (q, n) =>
-    -- one that is written differently was probably meant to be a sum
-    if n.startsWith "sum-of-" && (w.find q n).any fun f => isSum n f || f.params.isEmpty && (w.find q (summedBy n)).isSome then some (Sum.of w q n) else none
+    if likeSum w q n then some (Sum.of w q n) else none
 
 /-- Does this code ask for a sum? -/
 def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w 2000 (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)

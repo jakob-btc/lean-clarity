@@ -62,7 +62,7 @@ sources.forEach(add);
 const here = (u) => sources.some((d) => is(d, u)) || /^S[PMTN]0{10,}/.test(u);
 const lacks = [...new Set(sources.flatMap((c) => names(c)))].filter((u) => !here(u));
 if (lacks.length) log(`not in the project: ${lacks.join(", ")}`);
-/** `totals` are the sums that stand behind the `sum-of-` functions, once they are known: a second run then has them in the source. */
+/** `totals` are the sums that stand behind the `sum-of-` functions, once they are known: a second run then has them in the source, also while the calls run. */
 async function check(a, totals = {}) {
   const { sim } = await start();
   const steps = [];
