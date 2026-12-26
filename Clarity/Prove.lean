@@ -50,6 +50,10 @@ partial def evaluated (t : T) (seen : List T := []) : List T :=
   if seen.contains t then seen else
     (match t.head with | .ite | .and | .or => t.args.take 1 | _ => t.args).foldl (fun l a => evaluated a l) (t :: seen)
 
+/-- Is there such a value, if those in `known` are worked out? An argument or what storage holds always is one, but `(- a b)` may not be. -/
+partial def exists_ (known : List T) (t : T) : Bool :=
+  known.contains t || (t.head matches .lit _ | .input _ | .read .. | .tuple _) && t.args.all (exists_ known)
+
 partial def contains (t u : T) : Bool := t == u || u.size < t.size && t.args.any (contains · u)
 
 /-! ## Can these facts all hold? -/
@@ -446,10 +450,11 @@ def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (befo
     for group in [related.filter (·.q.name = q.name), related] do
       let mut said : List T := []
       let mut around := terms
+      let mut known := facts.foldl (fun l f => evaluated f.1 l) []
       let mut used : List (String × List T × Nat) := []
       -- what a property says may be about something new
       for _ in [0:2] do
-        let reads := (around.filterMap readOf).filterMap (fun (c, k) => k.map (c, ·)) ++ written
+        let reads := ((around.filterMap readOf).filterMap fun (c, k) => k.map (c, ·)).filter (exists_ known ·.2) ++ written
         for k in group do for args in k.instances reads do for (log, i) in before.zipIdx do
           if used.any fun u => u.1 = k.q.name && u.2.2 = i && u.2.1 == args then continue
           used := (k.q.name, args, i) :: used
@@ -457,6 +462,7 @@ def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (befo
             let t := alter t
             said := said ++ [t]
             around := subterms t around
+            known := evaluated t known
       answer := ((model (facts ++ said.map (·, true))).run 1500).1
       if answer.isNone then break
     -- what is said of the arguments of other properties explains nothing

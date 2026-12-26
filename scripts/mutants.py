@@ -242,6 +242,7 @@ PROVING = [
     ("prove: of two products, the first is the smaller one", "if atMost (out ++ known) x y then", "if true then", "def limits"),
     ("prove: a sum is no more than its last part", "if 0 < d then return n + d * (← up.lookup u)", "if 0 < d then return n", "def topOf"),
     ("prove: both sides of an if are worked out", "| .ite | .and | .or => t.args.take 1", "| .ite | .and | .or => t.args", "partial def evaluated"),
+    ("prove: a property is applied at a key that is never worked out", ".filter (exists_ known ·.2)", "", "def holds"),
     ("prove: a long function writes nothing", "guard (bodies.all fun (p, e) => (e.writes p).all (!cells.contains ·))", "guard true", "def untouched"),
     ("prove: a long function never acts as its contract", "let own := (bodies.filter (acts 1000 ·.2)).map", "let own := (bodies.filter fun _ => false).map", "def untouched"),
     ("prove: only one side of a choice is tried", "match ← model ((c, true) :: done) with", "match ← model ((c, false) :: done) with", "partial def model"),

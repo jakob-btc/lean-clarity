@@ -28,4 +28,5 @@
 (define-read-only (invariant-false-by-itself) (is-eq (var-get by-itself) u0))
 (define-read-only (invariant-false-paid-lots (lot uint)) (let ((left (left-in-lots lot))) (or (> left u1000) (not (> (var-get paid) (var-get debt))))))
 (define-read-only (invariant-false-paid-quotients (lot uint)) (let ((left (left-and-debt lot))) (or (> left u2000) (not (> (var-get paid) (var-get debt))))))
-(define-read-only (invariant-false-paid-condition) (let ((left (left-in-a-condition))) (or (> left u2) (not (> (var-get paid) (var-get debt))))))
+(define-read-only (invariant-true-note (k uint)) (or (> k u10) (<= (default-to u0 (map-get? notes k)) u30)))
+(define-read-only (invariant-false-paid-note) (let ((note (note-of-left))) (or (> note u30) (not (> (var-get paid) (var-get debt))))))
