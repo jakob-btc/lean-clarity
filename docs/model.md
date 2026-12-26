@@ -89,9 +89,9 @@ other 19, something that isn't known decides. None contradicts it.
 `clarity prove` was tried on 28 simple properties of the bank example and seven of these contracts, written down before it was. It proved 17,
 and broke 9 with calls that the official VM confirms. For 2 it doesn't know.
 
-In a second trial, others wrote 64 properties without knowing the tool: 40 for ten contracts drawn at random, and 24 for two larger systems. It
-now proves 20 and breaks 12, for 28 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected. The tool was improved after the
-first run, which answered 26 of them, so expect less on your own contracts.
+In a second trial, others wrote 64 properties without knowing the tool: 40 for ten contracts drawn at random, and 24 for two larger systems.
+It now proves 20 and breaks 12. For 28 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
+The tool was improved after the first run, which answered 26 of them, so expect less on your own contracts.
 
 ## What `clarity prove` takes for granted
 
