@@ -250,6 +250,17 @@ PROVING = [
     ("prove: a failed way counts as never taken", "if e matches .abort _ then continue", "if e matches .abort _ | .val _ then continue", "def keepsWith"),
     ("prove: a number that isn't zero is at least two", "[(linear a).add { const := 1 } (-1)]", "[(linear a).add { const := 2 } (-1)]", "def numbersClash"),
     ("prove: what may be missing is there", "| .op .isSome, [m], false => [(l.1, no), (m, lit .none)]", "| .op .isSome, [m], false => [(l.1, no), (m, opT .mkSome [innerT m]), (yes, no)]", "def rules"),
+    ("tests: an abort in the test's own code is fine", "| .abort _ => []", "| .abort _ => [(no, true)]", "def passes"),
+    ("tests: any-call may be used twice", "(n > 1 ||", "(false ||", "def testFails"),
+    ("tests: any-call in another function does nothing", "asks fd.body > 0)", "false)", "def testFails"),
+    ("tests: any-call never changes what the test looks at", "!(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)", "false", "def testFails"),
+    ("tests: what holds for each call holds for several", "&& chains s q", "", "def testFails"),
+    ("tests: what runs in a loop or calls back isn't looked at", "todo := todo ++ also.map some", "todo := todo", "def testFails"),
+    ("tests: only who runs the test calls back", "[sender, sender']", "[sender]", "def passes"),
+    ("tests: they may rely on properties that aren't proved", "{ kept.1 with known }", "{ kept.1 with known := all.filterMap (·.2) }", "def prove "),
+    ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
+    ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
+    ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
 
@@ -278,7 +289,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && for d in prove prove/limits; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep '^✓ invariant-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,

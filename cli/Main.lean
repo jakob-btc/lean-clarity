@@ -40,6 +40,7 @@ which settings it can choose, and everything it could change.
 explore says how each function can end: the results, when each comes about, what is then written and moved, and what aborts.
 prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
 whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
+Or a private one whose name starts with test-, which must never return an error. See docs/guide.md.
   --function   only this one, as contract.function or by its name alone; this can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
@@ -254,7 +255,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
     | none, some .proved => IO.println s!"✓ {q.name} is proved"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
-      for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(s.startsWith "(not (is-eq tx-sender " || s.startsWith "(not (is-eq contract-caller ")).take 12 do IO.println s!"    {l}"
+      for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(["tx-sender", "contract-caller", "another sender", "another caller"].any fun who => s.startsWith s!"(not (is-eq {who} ")).take 12 do IO.println s!"    {l}"
     | none, none => pure ()
   let lacking := (world.flatMap fun c => Prove.named c (c.init.map (·.2) ++ c.fns.map (·.2.body))).eraseDups.filter fun p => (world.contract p).isNone
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then

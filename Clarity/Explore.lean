@@ -383,7 +383,7 @@ structure Lin where
 deriving Inhabited
 
 def Lin.add (a b : Lin) (k : Int := 1) : Lin :=
-  let ts := b.terms.foldl (init := a.terms) fun l (t, c) =>
+  let ts := if k = 0 then a.terms else b.terms.foldl (init := a.terms) fun l (t, c) =>
     if l.any (·.1 == t) then l.filterMap fun (u, d) => if u == t then (if d + k * c = 0 then none else some (u, d + k * c)) else some (u, d) else l ++ [(t, k * c)]
   { terms := ts, const := a.const + k * b.const }
 

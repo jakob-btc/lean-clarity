@@ -176,14 +176,15 @@ def limits (terms : List T) (known : List Lin) : List Lin := Id.run do
   -- `n` is below `d` times one more than the most that `n / d` can be
   for (q, n, d) in quotients do if d.val.isNone then if let some k := topOf up { terms := [(q, 1)] } then if 0 ≤ k then
     out := (Lin.add {} (linear d) (k + 1)).add ((linear n).add { const := 1 }) (-1) :: out
-  -- if `n / d` is below `p`, then `n` is below `d * p`. With `p` a price `a / s`, that is what so many shares `s` or `b / p` are worth
+  -- if `n / d` is below `p`, then `n` is below `d * p`. With `p` a price `a / s`, that is what so many shares `s` or `b / p` are worth at most
   for (p, a, s) in quotients do for (q, n, d) in quotients do
     let below := known.any fun l => l.const < 0 && l.terms.length = 2 && l.terms.any fun (t, k) => 0 < k && t == p && l.terms.any fun (u, j) => j = -k && u == q
     if p == q || !below then continue
     let shares := linear d
     let worth := shares.terms.foldl (init := some (Lin.add {} { terms := [(p, 1)] } shares.const)) fun w (u, k) => do
       let w ← w
-      guard (0 < k)
+      -- what is taken off has to be exact
+      if k < 0 then return w.add (linear (opT .mul [u, p])) k
       if u == s then return w.add (linear a) k
       match u.head, u.args with
       | .op .div, [b, r] => if u.type = some .uint && r == p then return w.add (linear b) k else none

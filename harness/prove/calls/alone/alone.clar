@@ -14,3 +14,8 @@
 ;; one share too many
 (define-public (join-more (amount uint)) (let ((p (price)))
   (asserts! (and (> p u0) (> amount u0)) (err u5)) (try! (ft-mint? share (+ (/ (* amount u100000000) p) u1) tx-sender)) (ok (var-set assets (+ (var-get assets) amount)))))
+(define-public (leave (n uint)) (let ((p (price)))
+  (try! (ft-burn? share n tx-sender)) (asserts! (> (var-get assets) (/ (* n p) u100000000)) (err u6)) (ok (var-set assets (- (var-get assets) (/ (* n p) u100000000))))))
+;; rounded up
+(define-public (leave-more (n uint)) (let ((p (price)) (worth (+ (/ (* n p) u100000000) u1)))
+  (try! (ft-burn? share n tx-sender)) (asserts! (and (> (ft-get-supply share) u0) (> (var-get assets) worth)) (err u6)) (ok (var-set assets (- (var-get assets) worth)))))
