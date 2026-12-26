@@ -2,6 +2,7 @@ import Clarity.Helpers
 import Clarity.Report
 import Clarity.Parse
 import Show
+import Clarity.Write
 
 /-!
 # The command `clarity`
@@ -29,6 +30,8 @@ structure Options where
   runs : Option Nat := none
   /-- Only these functions, each as `contract.function` or by its name alone. -/
   only : List String := []
+  /-- The folder for a proof that Lean checks. -/
+  proof : Option String := none
 
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
@@ -41,10 +44,11 @@ explore says how each function can end: the results, when each comes about, what
 prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
 whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
 Or a private one whose name starts with test-, which must never return an error. See docs/guide.md.
-  --function   only this one, as contract.function or by its name alone; this can be given again for more
+  --function   for explore and --proof: only this one, as contract.function or by its name alone; can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
+  --proof      for prove: write Lean proofs for what is proved into this folder, and have Lean check them; works with `lake exe`
   --runs       for prove: try this many random runs on every property, those it proves included; 0 for none
   --json       print the result as JSON"
 
@@ -55,6 +59,7 @@ partial def options (o : Options) : List String → Except String Options
     | some v => options { o with version := some v } rest
     | none => .error usage
   | "--lean" :: rest => options { o with lean := true } rest
+  | "--proof" :: d :: rest => options { o with proof := some d } rest
   | "--json" :: rest => options { o with json := true } rest
   | "--function" :: f :: rest => options { o with only := o.only ++ [f] } rest
   | "check" :: rest => options o rest
@@ -221,8 +226,53 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
   if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
   return if results.all (·.2.toOption.isSome) then 0 else 1
 
+/-- What Lean said of the proofs: the properties that it confirms, or why there are none. -/
+abbrev Confirmed := Except String (List Prove.Property)
+
+/-- Write the proof for these properties and helpers into a folder, and have Lean check it. `texts` are the contracts as they were read, with their tests. -/
+def confirm (dir : String) (world : World) (texts : List (Principal × Nat × String)) (names : Show.Names) (proved : List Prove.Property) (helpers : List Prove.Helper) : IO Confirmed := do
+  let mut hs : List Prove.Helper := []
+  for h in helpers do unless hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
+  let mut files : List Write.File := []
+  let mut again : World := []
+  IO.FS.createDirAll dir
+  for c in Write.inOrder world do
+    let some (_, v, src) := texts.find? (·.1 = c.id) | continue
+    let mine := (hs.zipIdx 1).filter (·.1.self = c.id)
+    let text := src ++ String.join (mine.map fun (h, i) => s!"\n(define-read-only (invariant-helper-{i}{String.join ((h.fn.params.zip h.fn.types).map fun (n, t) => s!" ({n} {Write.shape t})")})\n  {Show.expr { names with self := h.self } h.fn.body})\n")
+    let path := s!"{dir}/{c.id.text}.clar"
+    IO.FS.writeFile path text
+    files := files ++ [⟨path, c.id, v⟩]
+    match Parse.contract c.id v text with
+    | .ok k => again := again ++ [k]
+    | .error e => return .error s!"{path}: {e}"
+  -- otherwise there would be no state to say something about, and every theorem would hold
+  unless World.deployAll again 14 again Prove.first matches .ok .. do return .error "the model can't deploy the project by itself"
+  let given (q : Prove.Property) : Bool := world.any fun c => c.id = q.self && (lookup c.fns q.called).isSome
+  let qs := (Prove.properties again).filter fun q => !q.isTest && (!given q || proved.any fun r => r.self = q.self && r.called = q.called)
+  let file := s!"{dir}/Proof.lean"
+  let start ← IO.monoMsNow
+  let mut left := qs
+  -- each may rely on the others, so what Lean finds fault with is left out, and the rest is tried again
+  while !left.isEmpty do
+    let (ps, ds) := Write.theorems again left
+    let proof := Write.written again files left
+    IO.FS.writeFile file proof
+    let lean ← try IO.Process.spawn { cmd := "lean", args := #[file], stdin := .null, stdout := .piped, stderr := .inherit } catch _ => return .error "there is no `lean` to run; use `lake exe`"
+    let output ← IO.asTask lean.stdout.readToEnd
+    let mut code ← lean.tryWait
+    while code.isNone && (← IO.monoMsNow) < start + 600000 do IO.sleep 20; code ← lean.tryWait
+    if code.isNone then lean.kill; discard lean.wait; return .error "it took more than ten minutes"
+    let output ← IO.ofExcept output.get
+    IO.FS.writeFile s!"{dir}/lean.txt" output
+    if code = some 0 then return .ok ((ps ++ ds).filter (Write.accepts output ·.2) |>.map (·.1))
+    let bad := Write.faults proof output
+    if bad.isEmpty then return .error s!"see {dir}/lean.txt"
+    left := (ps ++ ds).filter (!bad.contains ·.2) |>.map (·.1)
+  return .ok []
+
 /-- Exits with 1 if a property is broken, and with 0 if there are only some that it doesn't know about. -/
-def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
+def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principal × Nat × String) := []) : IO UInt32 := do
   let all := Prove.properties world
   if all.isEmpty then IO.eprintln "no properties found"; return 2
   -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
@@ -242,6 +292,12 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
   let names : Show.Names := { short := if o.json then Principal.text else short.short, self := .standard 0, exact := o.json }
   let text (v : Value) : String := Show.value names v
   let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
+  let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
+  let asked := proved.filter fun q => !q.isTest && (o.only.isEmpty || o.only.any fun f => f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}")
+  let checked : Option Confirmed ← match o.proof with
+    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts names asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
+    | none => pure none
+  let confirmed (q : Prove.Property) : Bool := match checked with | some (.ok l) => l.any fun r => r.self = q.self && r.called = q.called | _ => false
   if o.json then
     IO.println (Lean.Json.arr (all.map fun q =>
       let a := (told.find? (·.1.name = q.name)).map (·.2)
@@ -251,7 +307,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
               [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
-        | none, some .proved => [("answer", .str "proved")] ++ match helped.find? (·.1.name = q.name) with
+        | none, some .proved => [("answer", .str "proved")] ++ (if checked.isSome then [("lean", .bool (confirmed q))] else []) ++ match helped.find? (·.1.name = q.name) with
           | some (_, hs@(_ :: _)) => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
           | _ => []
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
@@ -264,7 +320,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
       if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
     | none, some .proved =>
       let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
-      IO.println s!"✓ {q.name} is proved{if hs.isEmpty then "" else ", with the help of"}"
+      IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if hs.isEmpty then "" else ", with the help of"}"
       for h in hs do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
@@ -274,8 +330,9 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
   let lacking := (world.flatMap fun c => Prove.named c (c.init.map (·.2) ++ c.fns.map (·.2.body))).eraseDups.filter fun p => (world.contract p).isNone
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then
     IO.println s!"Not in this project, so they may do anything: {", ".intercalate (lacking.map short.short)}"
-  if !o.json && told.any fun (q, a) => (a matches .proved) && (broken.lookup q.name).isNone then
-    IO.println "Proved by a program that isn't itself proven, for what docs/model.md takes for granted."
+  if let some (.error e) := checked then IO.eprintln s!"Lean confirms none of them: {e}"
+  if !o.json && proved.any (!confirmed ·) then
+    IO.println s!"{if checked.isSome && proved.any confirmed then "The others are proved" else "Proved"} by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
   let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty then 1 else 0
   -- some may still be looking
@@ -330,7 +387,12 @@ def main (args : List String) : IO UInt32 := do
   for (s, r) in results do if let (true, .error e) := (s.needed, r) then IO.eprintln s!"{s.path} can't be used, so calls to it aren't followed: {e}"
   if o.prove then
     for (s, r) in results do if let (false, .error e) := (s.needed, r) then IO.eprintln s!"✗ {s.name} ({s.path}): {e}"
-    return ← prove_ o (results.filterMap (·.2.toOption)) (results.any fun (s, r) => !s.needed && !r.toOption.isSome)
+    let mut texts : List (Principal × Nat × String) := []
+    if o.proof.isSome then for (s, r) in results do if let .ok c := r then
+      let beside : System.FilePath := (s.path.dropEnd 5).toString ++ ".tests.clar"
+      let tests ← if ← beside.pathExists then IO.FS.readFile beside else pure ""
+      texts := texts ++ [(c.id, s.version.getD 4, (← IO.FS.readFile s.path) ++ "\n" ++ tests)]
+    return ← prove_ o (results.filterMap (·.2.toOption)) (results.any fun (s, r) => !s.needed && !r.toOption.isSome) texts
   if o.explore then return ← explore_ o world (results.filter (!·.1.needed))
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
   let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])

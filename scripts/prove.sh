@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
 # Checks `clarity prove` on properties whose answers are known: one named invariant-true-… or test-true-… must not be called broken,
-# and one named invariant-false-… or test-false-… must not be called proved. What it calls broken must be so on the VM.
+# and one named invariant-false-… or test-false-… must not be called proved. What it calls broken must be so on the VM. Lean must confirm most of what is proved, and refuse a proof once its contract is changed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 at=harness/out/prove-traps
 rm -rf "$at"; mkdir -p "$at"
 # first as it is used, then with nothing left out of the proof and more runs to contradict it
 scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
-  clarity() { .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
+  clarity() { lake env .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
   jobs=()
   for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped; do
     out=$at/$(basename $d); mkdir -p $out
-    clarity harness/$d/Clarinet.toml > $out/answers.json & jobs+=($!)
+    # Lean gives up on `alone`, but only after five minutes
+    proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof=()
+    clarity "${proof[@]}" harness/$d/Clarinet.toml > $out/answers.json & jobs+=($!)
     clarity --runs 5000 harness/$d/Clarinet.toml > $out/all.json & jobs+=($!)
   done
-  for j in "${jobs[@]}"; do wait $j || exit 1; done' _ "$at"
+  for j in "${jobs[@]}"; do wait $j || exit 1; done
+  cd $at/helped/lean; fees=$(ls *.fees.clar); cp $fees $fees.kept
+  sed -i "s/(<= value u100)/(<= value u101)/" $fees; ! cmp -s $fees $fees.kept || exit 1
+  cd - > /dev/null; if lake env lean $at/helped/lean/Proof.lean > $at/helped/changed.txt; then echo "Lean confirms a proof whose contract was changed"; exit 1; fi
+  grep -q "not shown" $at/helped/changed.txt' _ "$at"
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
@@ -22,6 +28,10 @@ for name, least in (("answers", {"proved": 47, "broken": 69}), ("all", {})):
     answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
+    if name == "answers":
+        lean = [a for a in answers if a.get("lean")]
+        print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' and a['property'].startswith('invariant-') for a in answers)}")
+        if len(lean) < 23 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "broken", "unknown")}
     print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")

@@ -57,7 +57,8 @@ scripts/explore.sh
 ```
 
 This checks `clarity prove` on properties whose answers are known. Many are false in ways that are easy to miss. None of these may be called
-proved, no true one may be called broken, and what is called broken must be so on the VM. `compare.sh` runs it, too.
+proved, no true one may be called broken, and what is called broken must be so on the VM. Lean must confirm most of the proved ones, and refuse a proof once its contract is changed.
+`compare.sh` runs it, too.
 
 ```bash
 scripts/prove.sh

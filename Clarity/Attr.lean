@@ -12,6 +12,13 @@ register_simp_attr clar_spec
 /-- What a value of a declared type looks like. -/
 register_simp_attr clar_typed
 
+/-- For the proofs that `clarity prove` writes: how a run goes on, with what is read from storage in parts. -/
+register_simp_attr clar_auto
+/-- For the same: what storage holds after a write. -/
+register_simp_attr clar_state
+/-- For the same: small steps of logic. -/
+register_simp_attr clar_logic
+
 /-- Functions that `clar_step` leaves as calls, written `contract.function`, because a proof uses their
 specification instead. -/
 initialize clarStop : Lean.SimpleScopedEnvExtension String (List String) ←

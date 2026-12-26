@@ -108,24 +108,35 @@ def simpRun (e : Lean.Expr) : SimpM Result := do
 def proofOf (e : Lean.Expr) (r : Result) : MetaM Lean.Expr := do
   mkExpectedTypeHint (← r.getProof) (← mkEq e r.expr)
 
-/-- `x.bind f`: simplify `x`; look at `f` only once `x` has a result. -/
-simproc_decl runBind (Out.bind _ _) := fun e => do
+theorem ite_bind {α β : Type} {c : Prop} [Decidable c] (a b : Out α) (f : α → State → Out β) :
+    (if c then a else b).bind f = if c then a.bind f else b.bind f := by split <;> rfl
+
+/-- `x.bind f`: simplify `x`; look at `f` only once `x` has a result. With `inIte`, go on in both sides of an `if`. -/
+def bindStep (inIte : Bool) (e : Lean.Expr) : SimpM Step := do
   let e := (← instantiateMVars e).consumeMData
   let_expr Out.bind _ β x f := e | return .continue
   let r ← simpRun x
   let proof? ← r.proof?.mapM fun _ => do mkAppM ``bind_congr_first #[f, ← proofOf x r]
   let args := r.expr.getAppArgs
-  let done (thm : Name) (rhs : Lean.Expr) : SimpM Result := do
-    let step ← mkAppOptM thm (#[none, some β, some f] ++ args[1:].toArray.map some)
+  let then_ (rhs step : Lean.Expr) : SimpM Result := do
     return { expr := rhs, proof? := ← match proof? with
       | none => pure step
       | some h => mkEqTrans h step }
+  let done (thm : Name) (rhs : Lean.Expr) : SimpM Result := do
+    then_ rhs (← mkAppOptM thm (#[none, some β, some f] ++ args[1:].toArray.map some))
   if r.expr.isAppOf ``Out.ok then
     return .visit (← done ``bind_ok (mkApp2 f args[1]! args[2]!).headBeta)
   for (c, thm) in [(``Out.ret, ``bind_ret), (``Out.abort, ``bind_abort), (``Out.stuck, ``bind_stuck)] do
     if r.expr.isAppOf c then
       return .done (← done thm (mkAppN r.expr.getAppFn (args.set! 0 β)))
+  if inIte && r.expr.isAppOfArity ``ite 5 then
+    let (c, inst, a, b) := (args[1]!, args[2]!, args[3]!, args[4]!)
+    let side (x : Lean.Expr) := mkAppN e.getAppFn (e.getAppArgs.set! 2 x)
+    return .visit (← then_ (← mkAppOptM ``ite #[none, c, inst, side a, side b]) (← mkAppOptM ``ite_bind #[none, none, c, inst, a, b, f]))
   return .done { expr := mkAppN e.getAppFn (e.getAppArgs.set! 2 r.expr), proof? }
+
+simproc_decl runBind (Out.bind _ _) := bindStep false
+simproc_decl runBindIte (Out.bind _ _) := bindStep true
 
 /-- `if c then … else …` between runs: decide `c`, or leave both branches alone. -/
 simproc_decl runIte (ite _ _ _) := fun e => do

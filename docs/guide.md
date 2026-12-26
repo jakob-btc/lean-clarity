@@ -140,8 +140,28 @@ Names that start with `any-` stand for any value. The search ends after two minu
 helper yourself, as another `invariant-`.
 
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
-[takes some things for granted](model.md#what-clarity-prove-takes-for-granted). A property about the sum of a map, such as "the vault can pay everyone",
+[takes some things for granted](model.md#what-clarity-prove-takes-for-granted). You can [have Lean check it](#have-lean-check-the-answer). A property about the sum of a map, such as "the vault can pay everyone",
 can't be written this way. With several properties, each may rely on the others that are proved.
+
+### Have Lean check the answer
+
+With `--proof` and a folder, `clarity prove` writes a Lean proof for the properties that it proved, and Lean checks it:
+
+```bash
+lake exe clarity prove --proof proofs Clarinet.toml
+```
+
+```text
+✓ invariant-covered is proved, and Lean confirms it
+```
+
+Then you no longer have to trust `clarity prove`, only Lean, [the model](model.md) and what the theorem says. `proofs/Proof.lean` ends with one
+theorem for each property: in every state that the chain can get to from the deployment on, whatever other contracts there are, a call of
+the property returns `true`. Next to it are the contracts that it is about, together with their properties. The command replaces these files.
+
+A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, and
+where it matters what has changed in the middle of a call to another contract. Properties that start with `test-` aren't written for Lean yet.
+Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties.
 
 ### Properties about calls
 
