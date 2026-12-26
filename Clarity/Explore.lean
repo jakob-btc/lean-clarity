@@ -383,7 +383,7 @@ structure Lin where
 deriving Inhabited
 
 def Lin.add (a b : Lin) (k : Int := 1) : Lin :=
-  let ts := b.terms.foldl (init := a.terms) fun l (t, c) =>
+  let ts := if k = 0 then a.terms else b.terms.foldl (init := a.terms) fun l (t, c) =>
     if l.any (·.1 == t) then l.filterMap fun (u, d) => if u == t then (if d + k * c = 0 then none else some (u, d + k * c)) else some (u, d) else l ++ [(t, k * c)]
   { terms := ts, const := a.const + k * b.const }
 
@@ -606,6 +606,15 @@ structure Progress where
 
 abbrev M := StateM Progress
 
+def sender : T := app (.input "tx-sender") [] (some .principal)
+def caller : T := app (.input "contract-caller") [] (some .principal)
+
+/-- What `any-call` in a test stands for. -/
+inductive Any where
+  | call (self : Principal) (f : String) (sender caller : T) (args : List T)
+  /-- Whatever leaves this storage. -/
+  | state (log : List Entry)
+
 structure Here where
   w : World
   self : Principal
@@ -616,6 +625,11 @@ structure Here where
   env : List (String × T) := []
   /-- Leave a call to another contract as it is if it has more ways to end than this. -/
   short : Option Nat := none
+  /-- This is the code of a test, not of what it calls. A public function that aborts then ends the test without a result. -/
+  test : Bool := false
+  any : Option Any := none
+  /-- The function that is called next is what is asked about, so it isn't left as it is, however many ways to end it has. -/
+  asked : Bool := false
 
 def fresh : M Nat := modifyGet fun g => (g.next, { g with next := g.next + 1 })
 def gap (s : String) : M Unit := modify fun g => if g.gaps.contains s then g else { g with gaps := g.gaps ++ [s] }
@@ -985,7 +999,15 @@ partial def run (h : Here) (e : Expr) (p : Path) : M Ends := do
   | .matchRes a n b m c =>
     andThen (← run h a p) fun p t =>
       branch p (isOkT t) (fun p => with_ n (innerT (p.settle t)) b p) (fun p => with_ m (innerErrT (p.settle t)) c p)
-  | .call f es => runArgs h es p fun p as => callFn h false h.self f as p
+  | .call f es => match h.any with
+    | some a => if f ≠ "any-call" then runArgs h es p fun p as => callFn h false h.self f as p else
+      -- it is a call by whoever runs the test, and `any-call` in another contract is a function like any other
+      if h.sender != sender || h.caller != caller then modify ({ · with cut := true }); return [] else match a with
+      | .state log => value { p with store.log := log } yes
+      | .call q g sender caller as =>
+        let rs ← callFn { h with self := q, sender, caller, test := false, any := none, asked := true } false q g as p
+        andThen (rs.filter (!·.2 matches .abort _)) fun p _ => value p yes
+    | none => runArgs h es p fun p as => callFn h false h.self f as p
   | .callContract q f es => runArgs h es p fun p as => callFn h true q f as p
   | .callTrait x t f es => runArgs h es p fun p as => do
     let c := p.settle ((h.env.lookup x).getD (app (.unknown 0 x) []))
@@ -1051,6 +1073,7 @@ partial def after (h : Here) (p : Path) (n : Nat) (q : Principal) (f : String) (
 
 /-- A loop that isn't followed round by round. One round has a section of its own. -/
 partial def loop (h : Here) (what f : String) (as : List T) (type : Option Shape) (p : Path) : M Ends := do
+  if h.test then modify ({ · with cut := true })
   let vs := vars as
   let expr : Expr := match what, vs with
     | "fold", [a, b] => .fold f a b
@@ -1094,7 +1117,9 @@ partial def whole (h : Here) (inter : Bool) (kind : FnKind) (q : Principal) (f :
 partial def callFn (h : Here) (inter : Bool) (q : Principal) (f : String) (as : List T) (p : Path) : M Ends := do
   let some fd := h.w.find q f | unseen h (some q) f as (.callContract q f (vars as)) none p
   if 64 < h.depth then gap "calls that are nested too deep"; modify ({ · with cut := true }); return []
-  if let (some most, false) := (h.short, f.contains '#') then
+  if h.test && fd.kind = .pub then
+    return (← callFn { h with test := false, any := none } inter q f as p).filter (!·.2 matches .abort _)
+  if let (some most, false, false) := (h.short, h.test || h.asked, f.contains '#') then
     -- try it with little to spend, and forget about that if it's too much
     let g ← get
     let (rs, g') := (callFn { h with short := none } inter q f as p).run { g with fuel := min g.fuel 4000 }
@@ -1104,7 +1129,7 @@ partial def callFn (h : Here) (inter : Bool) (q : Principal) (f : String) (as : 
     modify fun g => { g with fuel := g.fuel - (min g.fuel 4000 - g'.fuel) }
     -- one that does nothing but call others is no shorter as a step
     return ← whole h inter fd.kind q f as p
-  let inside : Here := { h with self := q, caller := if inter then lit (.principal h.self) else h.caller, env := fd.params.zip as
+  let inside : Here := { h with self := q, asked := false, caller := if inter then lit (.principal h.self) else h.caller, env := fd.params.zip as
                                 depth := if inter then h.depth + 1 else h.depth }
   let rs ← run inside fd.body p
   if fd.kind != .pub then
@@ -1154,9 +1179,6 @@ def Explored.parts (e : Explored) : List (Principal × String) :=
 
 /-- Every path is there, and nothing on it was left out, apart from what is in `parts`. -/
 def Explored.complete (e : Explored) : Bool := e.gaps.isEmpty && !e.cut
-
-def sender : T := app (.input "tx-sender") [] (some .principal)
-def caller : T := app (.input "contract-caller") [] (some .principal)
 
 /-- Every way in which a call to `f` can end, as far as `fuel` goes. -/
 def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : Option Nat) (outside : Bool := true) : Explored :=

@@ -174,6 +174,8 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("tests: a long function is taken to pass", "h.test || h.asked", "h.test", "partial def callFn"),
+    ("tests: any-call in another contract is a call, too", "if h.sender != sender || h.caller != caller then", "if false then", "partial def run"),
     ("explore: a condition inside another counts the wrong way", "t.given a (!unit) again", "t.given a unit again", "partial def junction"),
     ("explore: a choice counts as all of it", "| .or, ts, false => ts.flatMap fun t => Fact.all", "| .or, ts, _ => ts.flatMap fun t => Fact.all", "partial def Fact.all"),
     ("explore: one way of several is left out", "own ++ apart_ kept", "own ++ (apart_ kept).flatMap (·.map ([·]))", "def Explored.inOrder"),
@@ -227,12 +229,12 @@ EXPLORING = [
 PROVING = [
     ("prove: a property holds after an outside call though it didn't before", "for k in s.known do", "for k in ([] : List Known) do", "def settled"),
     ("prove: a round of a loop needn't keep the properties", "parts := parts ++ needs.filter (!parts.contains ·)", "parts := parts", "def settled"),
-    ("prove: nobody calls back for the contract itself", "if own then s.entries.map ({ · with sender := step.sender, during }) else []", "[]", "def settled"),
+    ("prove: nobody calls back for the contract itself", "if own then s.entries.map ({ · with sender := step.sender, during }) else []", "[]", "def Step.runs"),
     ("prove: the deployment isn't looked at", "  let who := lit", "  if true then return {}\n  let who := lit", "def deployed"),
     ("prove: a deployment changes nothing else", "if log.all own then continue", "if true then continue", "def deployed"),
-    ("prove: a trait never leads to a contract that is here", "if q ≠ step.self && (s.w.find q f)", "if false && (s.w.find q f)", "def settled"),
+    ("prove: a trait never leads to a contract that is here", "if q ≠ step.self && (s.w.find q f)", "if false && (s.w.find q f)", "def Step.runs"),
     ("prove: a contract that is being deployed already has its properties", "let s := match x.during with", "let s := match (none : Option Principal) with", "def keepsWith"),
-    ("prove: contracts may rely on those that aren't deployed yet", "s.known.filter (·.needs.all there.contains)", "s.known", "def holds"),
+    ("prove: contracts may rely on those that aren't deployed yet", "s.known.filter (·.needs.all there.contains)", "s.known", "def possible"),
     ("prove: time stands still", "let mut out := later s", "let mut out : Verdict := {}", "def prove"),
     ("prove: a property that aborts is fine", "| .val t => [(t, false)] | _ => []", "| .val t => [(t, false)] | _ => [(no, true)]", "def holds"),
     ("prove: nobody has all of a token", "out := { terms := (supply, 1) :: group.map (·, -1) }", "out := { terms := (supply, 1) :: group.map (·, -1), const := -1 }", "def balanceLimits"),
@@ -242,7 +244,7 @@ PROVING = [
     ("prove: of two products, the first is the smaller one", "if atMost (out ++ known) x y then", "if true then", "def limits"),
     ("prove: a sum is no more than its last part", "if 0 < d then return n + d * (← up.lookup u)", "if 0 < d then return n", "def topOf"),
     ("prove: both sides of an if are worked out", "| .ite | .and | .or => t.args.take 1", "| .ite | .and | .or => t.args", "partial def evaluated"),
-    ("prove: a property is applied at a key that is never worked out", ".filter (exists_ known ·.2)", "", "def holds"),
+    ("prove: a property is applied at a key that is never worked out", ".filter (exists_ known ·.2)", "", "def possible"),
     ("prove: a long function writes nothing", "guard (bodies.all fun (p, e) => (e.writes p).all (!cells.contains ·))", "guard true", "def untouched"),
     ("prove: a long function never acts as its contract", "let own := (bodies.filter (acts 1000 ·.2)).map", "let own := (bodies.filter fun _ => false).map", "def untouched"),
     ("prove: only one side of a choice is tried", "match ← model ((c, true) :: done) with", "match ← model ((c, false) :: done) with", "partial def model"),
@@ -250,6 +252,19 @@ PROVING = [
     ("prove: a failed way counts as never taken", "if e matches .abort _ then continue", "if e matches .abort _ | .val _ then continue", "def keepsWith"),
     ("prove: a number that isn't zero is at least two", "[(linear a).add { const := 1 } (-1)]", "[(linear a).add { const := 2 } (-1)]", "def numbersClash"),
     ("prove: what may be missing is there", "| .op .isSome, [m], false => [(l.1, no), (m, lit .none)]", "| .op .isSome, [m], false => [(l.1, no), (m, opT .mkSome [innerT m]), (yes, no)]", "def rules"),
+    ("tests: an abort in the test's own code is fine", "| .abort _ => []", "| .abort _ => [(no, true)]", "def passes"),
+    ("tests: any-call may be used twice", "(n > 1 ||", "(false ||", "def testFails"),
+    ("tests: any-call in another function does nothing", "asks fd.body > 0)", "false)", "def testFails"),
+    ("tests: any-call never changes what the test looks at", "!(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)", "false", "def testFails"),
+    ("tests: what holds for each call holds for several", "&& chains s q", "", "def testFails"),
+    ("tests: what runs in a loop or calls back isn't looked at", "todo := todo ++ also.map some", "todo := todo", "def testFails"),
+    ("tests: only who runs the test calls back", "[sender, sender']", "[sender]", "def passes"),
+    ("tests: they may rely on properties that aren't proved", "{ kept.1 with known }", "{ kept.1 with known := all.filterMap (·.2) }", "def prove "),
+    ("tests: STX only moves in calls to contracts that are here", "!cells.contains .stx && ", "", "def testFails"),
+    ("tests: any-call may be used in restrict-assets?", " | .restrict .. => 0 < asks e", " => 0 < asks e", "partial def asksAs"),
+    ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
+    ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
+    ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
 
@@ -278,7 +293,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && for d in prove prove/limits; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep '^✓ invariant-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,
@@ -305,7 +320,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [({EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith("tests:") else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:

@@ -132,6 +132,36 @@ There are three answers:
 [takes some things for granted](model.md#what-clarity-prove-takes-for-granted). A property about the sum of a map, such as "the vault can pay everyone",
 can't be written this way. With several properties, each may rely on the others that are proved.
 
+### Properties about calls
+
+What a call does, or who can do something, takes a private function whose name starts with `test-`, again as for Rendezvous. It returns
+`(ok true)` if all is well, `(ok false)` if the case doesn't count, and an error if the property is broken:
+
+```clarity
+(define-private (test-withdraw-pays-out (amount uint))
+  (let ((before (get-balance tx-sender)))
+    (asserts! (is-ok (withdraw amount)) (ok false))
+    (ok (asserts! (is-eq (get-balance tx-sender) (- before amount)) (err u1)))))
+
+(define-private (any-call) true)
+
+(define-private (test-only-owner-withdraws (who principal))
+  (let ((before (get-balance who)))
+    (any-call)
+    (ok (asserts! (or (>= (get-balance who) before) (is-eq tx-sender who)) (err u1)))))
+```
+
+`any-call` stands for a call of any public function of the project, with any arguments, by whoever runs the test. Define it exactly as
+above and use it once, in the test itself, not inside `as-contract` or
+`restrict-assets?`. Rendezvous has nothing like it, and would only see that nothing happens.
+
+- **Proved:** no one can make the test fail, whatever its arguments, from any state that the proved `invariant-` properties allow. If "don't
+  know" names a state that can't come about, write an `invariant-` that says so.
+- An abort in a public function that the test calls ends the test, and is no failure: the VM undoes that call. An abort in the test's own code
+  is one, so rule out sums that are too large with `(ok false)`.
+- A test with a loop in its own code can't be proved.
+- To break a test, `clarity prove` only tries the functions of its own contract as `any-call`, and only accounts run it.
+
 ## Set up
 
 [Install Lean](https://lean-lang.org/install/), copy this repository's `lean-toolchain` next to your contracts, and add a

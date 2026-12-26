@@ -1,0 +1,6 @@
+[contracts.shop]
+path = "shop.clar"
+clarity_version = 4
+[contracts.till]
+path = "till.clar"
+clarity_version = 4

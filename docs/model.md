@@ -103,6 +103,8 @@ The tool was improved after the first run, which answered 26 of them, so expect 
 - A contract outside the project may do anything that a contract can. It can only change the project's storage and tokens by calling
   its public functions.
 - Block heights and time never go back, and stay below 2^64, as the VM stores them.
+- A `test-` property is run by an account or a contract outside the project. What the project's contracts do when they call each other is only
+  covered by `any-call`, which starts with a call from outside.
 
 ## Known differences from the VM
 

@@ -1,0 +1,7 @@
+[contracts.alone]
+path = "alone.clar"
+clarity_version = 4
+
+[contracts.limit]
+path = "limit.clar"
+clarity_version = 4

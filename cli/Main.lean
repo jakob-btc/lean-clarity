@@ -40,6 +40,7 @@ which settings it can choose, and everything it could change.
 explore says how each function can end: the results, when each comes about, what is then written and moved, and what aborts.
 prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
 whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
+Or a private one whose name starts with test-, which must never return an error. See docs/guide.md.
   --function   only this one, as contract.function or by its name alone; this can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
@@ -238,20 +239,23 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
       let a := (told.find? (·.1.name = q.name)).map (·.2)
       .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
-            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)]
+            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ if !q.isTest then [] else
+              [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
+                | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
+                | none => [])]
         | none, some .proved => [("answer", .str "proved")]
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
         | none, none => [("answer", .str "unknown")]).toArray).pretty
   else for q in all do
     match broken.lookup q.name, (told.find? (·.1.name = q.name)).map (·.2) with
     | some b, _ =>
-      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if b.calls.isEmpty then "right after deployment" else "after"}"
+      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
       if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
     | none, some .proved => IO.println s!"✓ {q.name} is proved"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
-      for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(s.startsWith "(not (is-eq tx-sender " || s.startsWith "(not (is-eq contract-caller ")).take 12 do IO.println s!"    {l}"
+      for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(["tx-sender", "contract-caller", "another sender", "another caller"].any fun who => s.startsWith s!"(not (is-eq {who} ")).take 12 do IO.println s!"    {l}"
     | none, none => pure ()
   let lacking := (world.flatMap fun c => Prove.named c (c.init.map (·.2) ++ c.fns.map (·.2.body))).eraseDups.filter fun p => (world.contract p).isNone
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then

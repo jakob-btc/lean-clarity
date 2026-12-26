@@ -173,6 +173,23 @@ def limits (terms : List T) (known : List Lin) : List Lin := Id.run do
   let quotients := two .div
   for (q, a, c) in quotients do for (r, b, d) in quotients do
     if q != r && c == d && c.val.isNone && atMost known a b then out := { terms := [(r, 1), (q, -1)] } :: out
+  -- `n` is below `d` times one more than the most that `n / d` can be
+  for (q, n, d) in quotients do if d.val.isNone then if let some k := topOf up { terms := [(q, 1)] } then if 0 ≤ k then
+    out := (Lin.add {} (linear d) (k + 1)).add ((linear n).add { const := 1 }) (-1) :: out
+  -- if `n / d` is below `p`, then `n` is below `d * p`. With `p` a price `a / s`, that is what so many shares `s` or `b / p` are worth at most
+  for (p, a, s) in quotients do for (q, n, d) in quotients do
+    let below := known.any fun l => l.const < 0 && l.terms.length = 2 && l.terms.any fun (t, k) => 0 < k && t == p && l.terms.any fun (u, j) => j = -k && u == q
+    if p == q || !below then continue
+    let shares := linear d
+    let worth := shares.terms.foldl (init := some (Lin.add {} { terms := [(p, 1)] } shares.const)) fun w (u, k) => do
+      let w ← w
+      -- what is taken off has to be exact
+      if k < 0 then return w.add (linear (opT .mul [u, p])) k
+      if u == s then return w.add (linear a) k
+      match u.head, u.args with
+      | .op .div, [b, r] => if u.type = some .uint && r == p then return w.add (linear b) k else none
+      | _, _ => none
+    if let some w := worth then if 0 ≤ shares.const then out := (w.add (linear n) (-1)).add { const := 1 } (-1) :: out
   -- the inner ones first
   let products := ((two .mul).filter fun (_, a, b) => a.val.isNone && b.val.isNone).mergeSort fun x y => x.1.size ≤ y.1.size
   for (t, a, b) in products do
@@ -278,6 +295,7 @@ partial def model (facts : List Lit) : StateM Nat (Option (List Lit)) := do
 
 /-! ## Properties -/
 
+/-- A read-only function `invariant-…` that must always be true, or a private function `test-…` that must not return an error. -/
 structure Property where
   self : Principal
   called : String
@@ -285,9 +303,11 @@ structure Property where
   /-- No other property has it. -/
   name : String := called
 
+def Property.isTest (q : Property) : Bool := q.fn.kind = .priv
+
 def properties (w : World) : List Property :=
   let all : List Property := w.flatMap fun c => c.fns.filterMap fun (n, f) =>
-    if n.startsWith "invariant-" && f.kind = .readOnly then some { self := c.id, called := n, fn := f } else none
+    if n.startsWith "invariant-" && f.kind = .readOnly || n.startsWith "test-" && f.kind = .priv then some { self := c.id, called := n, fn := f } else none
   all.map fun q => if (all.filter (·.called = q.called)).length ≤ 1 then q else
     let short : Principal → String | .contract _ c => c | p => p.text
     let clash := all.any fun r => r.called = q.called && r.self ≠ q.self && short r.self = short q.self
@@ -373,6 +393,12 @@ partial def matches_ (unknowns : List T) (pattern key : T) (found : List (T × T
 def cellOf (p : Principal) : Op → Option Cell
   | .varGet n => some (.var p n) | .mapGet n _ => some (.map p n) | .ftBalance t => some (.ft p t) | .ftSupply t => some (.supply p t)
   | .nftOwner t _ => some (.nft p t) | .stxBalance => some .stx | _ => none
+/-- What an expression may read or change itself. -/
+partial def touches (p : Principal) (e : Expr) : List Cell :=
+  (match e with
+    | .op o _ => o.writes p ++ (if o matches .stxAccount | .stxSupply then [.stx] else (cellOf p o).toList)
+    | _ => []) ++ (children e).flatMap (touches p)
+
 def readOf (t : T) : Option (Cell × Option T) := match t.head with
   | .read p o _ => (cellOf p o).map fun c => (c, t.args.head?)
   | _ => none
@@ -422,8 +448,48 @@ def Known.instances (k : Known) (reads : List (Cell × T)) : List (List T) := Id
 
 def Lit.ofFact (f : Fact) : Lit := (f.t, f.holds)
 
-/-- Does the property hold on the storage that `p` leaves, given that all do on those in `before`? Otherwise, what may be the case.
+/-- Can these `facts` hold for `q` after `log`, given that all properties do on the storage in `before`? Then, what may be the case.
 The contracts in `there` are deployed, and so are those that `q` needs. A property that needs another one may not hold yet. -/
+def possible (s : Setting) (there : List Principal) (q : Property) (facts : List Lit) (log : List Entry) (before : List (List Entry)) (alter : T → T := id) : M (Option (List Lit)) := do
+  let terms := facts.foldl (fun l f => subterms f.1 l) []
+  let written := log.filterMap fun | .set c (some k) _ => some (c, k) | _ => none
+  -- only the properties that have to do with it, by the storage they read, or with one that has
+  let mut cells := (terms.filterMap readOf).map (·.1)
+  let mut related : List Known := []
+  let there := there ++ ((s.known.find? (·.q.name = q.name)).map (·.needs)).getD []
+  let usable := s.known.filter (·.needs.all there.contains)
+  for _ in usable do
+    let new := usable.filter fun k => k.cells.any cells.contains && related.all (·.q.name ≠ k.q.name)
+    if new.isEmpty then break
+    related := related ++ new
+    cells := (cells ++ new.flatMap (·.cells)).eraseDups
+  -- often what it says of the storage before is enough, and fewer facts are quicker to look through
+  let mut answer : Option (List Lit) := some []
+  for group in [related.filter (·.q.name = q.name), related] do
+    let mut said : List T := []
+    let mut around := terms
+    let mut known := facts.foldl (fun l f => evaluated f.1 l) []
+    let mut used : List (String × List T × Nat) := []
+    -- what a property says may be about something new
+    for _ in [0:2] do
+      let reads := ((around.filterMap readOf).filterMap fun (c, k) => k.map (c, ·)).filter (exists_ known ·.2) ++ written
+      for k in group do for args in k.instances reads do for (old, i) in before.zipIdx do
+        if used.any fun u => u.1 = k.q.name && u.2.2 = i && u.2.1 == args then continue
+        used := (k.q.name, args, i) :: used
+        if let some t ← k.q.formula s.w args old then
+          let t := alter t
+          said := said ++ [t]
+          around := subterms t around
+          known := evaluated t known
+    answer := ((model (facts ++ said.map (·, true))).run 1500).1
+    if answer.isNone then break
+  -- what is said of the arguments of other properties explains nothing
+  if let some m := answer then
+    let others := s.known.flatMap fun k => if k.q.name = q.name then [] else asker k.q.name :: k.q.unknowns
+    return some (m.filter fun (t, _) => !others.any (contains t ·))
+  return none
+
+/-- Does the property hold on the storage that `p` leaves, given that all do on those in `before`? Otherwise, what may be the case. -/
 def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (before : List (List Entry)) (alter : T → T := id) (more : List Lit := []) : M (Option (List Lit)) := do
   let gaps := (← get).gaps.length
   modify ({ · with fuel := budget })
@@ -432,50 +498,29 @@ def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (befo
   for (r, e) in rs do
     if p.steps.length < r.steps.length then return some [(app (.unknown 0 "a loop in the property") [], true)]
     let wrong : List Lit := match e with | .val t => [(t, false)] | _ => []
-    let facts := r.facts.map Lit.ofFact ++ wrong ++ more
-    let terms := facts.foldl (fun l f => subterms f.1 l) []
-    let written := p.store.log.filterMap fun | .set c (some k) _ => some (c, k) | _ => none
-    -- only the properties that have to do with it, by the storage they read, or with one that has
-    let mut cells := (terms.filterMap readOf).map (·.1)
-    let mut related : List Known := []
-    let there := there ++ ((s.known.find? (·.q.name = q.name)).map (·.needs)).getD []
-    let usable := s.known.filter (·.needs.all there.contains)
-    for _ in usable do
-      let new := usable.filter fun k => k.cells.any cells.contains && related.all (·.q.name ≠ k.q.name)
-      if new.isEmpty then break
-      related := related ++ new
-      cells := (cells ++ new.flatMap (·.cells)).eraseDups
-    -- often what it says of the storage before is enough, and fewer facts are quicker to look through
-    let mut answer : Option (List Lit) := some []
-    for group in [related.filter (·.q.name = q.name), related] do
-      let mut said : List T := []
-      let mut around := terms
-      let mut known := facts.foldl (fun l f => evaluated f.1 l) []
-      let mut used : List (String × List T × Nat) := []
-      -- what a property says may be about something new
-      for _ in [0:2] do
-        let reads := ((around.filterMap readOf).filterMap fun (c, k) => k.map (c, ·)).filter (exists_ known ·.2) ++ written
-        for k in group do for args in k.instances reads do for (log, i) in before.zipIdx do
-          if used.any fun u => u.1 = k.q.name && u.2.2 = i && u.2.1 == args then continue
-          used := (k.q.name, args, i) :: used
-          if let some t ← k.q.formula s.w args log then
-            let t := alter t
-            said := said ++ [t]
-            around := subterms t around
-            known := evaluated t known
-      answer := ((model (facts ++ said.map (·, true))).run 1500).1
-      if answer.isNone then break
-    -- what is said of the arguments of other properties explains nothing
-    if let some m := answer then
-      let others := s.known.flatMap fun k => if k.q.name = q.name then [] else asker k.q.name :: k.q.unknowns
-      return some (m.filter fun (t, _) => !others.any (contains t ·))
+    if let some m ← possible s there q (r.facts.map Lit.ofFact ++ wrong ++ more) p.store.log before alter then return some m
   return none
 
 /-! ## Steps on the way -/
 
+/-- Others from outside, who call while a contract that isn't here runs. -/
+def sender' : T := app (.input "another sender") [] (some .principal)
+def caller' : T := app (.input "another caller") [] (some .principal)
+
 def isOurs (w : World) (t : T) : Bool := match t.val with
   | some (.principal p) => (w.contract p).isSome
-  | _ => !(t == sender || t == caller)
+  | _ => ![sender, caller, sender', caller'].contains t
+
+/-- What may run in this step. `none` if it isn't known for whom. -/
+def Step.runs (s : Setting) (step : Step) (during : Option Principal) : Option (List Part) :=
+  let part := step.part.map fun (q, f) => (⟨q, f, step.sender, if q = step.self then step.caller else lit (.principal step.self), during⟩ : Part)
+  -- a contract that isn't here can call back, for whom it was called
+  let own := part.isNone && isOurs s.w step.sender
+  if own && step.sender.val.isNone then none else
+  -- or it is one of these, and is called by this contract
+  let called := if part.isSome then [] else (step.expr.calls s.w step.self).filterMap fun (q, f) =>
+    if q ≠ step.self && (s.w.find q f).any (·.kind = .pub) then some (⟨q, f, step.sender, lit (.principal step.self), during⟩ : Part) else none
+  some (part.toList ++ called ++ if own then s.entries.map ({ · with sender := step.sender, during }) else [])
 
 /-- The storage at which all properties hold on this path, the start first, and what that relies on. Then those that don't hold when a call
 starts. -/
@@ -491,14 +536,7 @@ def settled (s : Setting) (there : List Principal) (during : Option Principal) (
     let from_ := log.dropWhile fun | .blur m _ | .unseen m => m != n | _ => true
     let rest := from_.dropWhile fun | .blur m _ | .unseen m => m == n | _ => false
     let some step := (← get).steps.find? (·.n = n) | continue
-    let part := step.part.map fun (q, f) => (⟨q, f, step.sender, if q = step.self then step.caller else lit (.principal step.self), during⟩ : Part)
-    -- a contract that isn't here can call back, for whom it was called
-    let own := part.isNone && isOurs s.w step.sender
-    if own && step.sender.val.isNone then continue
-    -- or it is one of these, and is called by this contract
-    let called := if part.isSome then [] else (step.expr.calls s.w step.self).filterMap fun (q, f) =>
-      if q ≠ step.self && (s.w.find q f).any (·.kind = .pub) then some (⟨q, f, step.sender, lit (.principal step.self), during⟩ : Part) else none
-    let needs := part.toList ++ called ++ if own then s.entries.map ({ · with sender := step.sender, during }) else []
+    let some needs := Step.runs s step during | continue
     let mut fine := true
     for k in s.known do
       if let some m ← holds s there k.q { p with store := { p.store with log := rest } } before then
@@ -516,7 +554,7 @@ structure Verdict where
   early : List (Property × String × List Lit) := []
   parts : List Part := []
 
-def outsiders (w : World) : List Fact := w.flatMap fun c => [sender, caller].map fun t => { t := eqT t (lit (.principal c.id)), holds := false, quiet := true }
+def outsiders (w : World) (who : List T := [sender, caller]) : List Fact := w.flatMap fun c => who.map fun t => { t := eqT t (lit (.principal c.id)), holds := false, quiet := true }
 
 /-- A number may be signed after all. That it's an option instead of a response changes nothing: nobody has looked at what it is. -/
 def guessed (g : Progress) : Bool := g.gaps.contains "a value of an unknown type, which is taken to be an unsigned number"
@@ -641,15 +679,149 @@ inductive Answer where
   /-- It couldn't be shown for this function, in this case. -/
   | open_ (at_ : String) (when_ : List Lit)
 
+/-- Do they hold after these functions, and after those that this relies on? With the functions that were looked at. -/
+def keepAll (s : Setting) (todo : List Part) (done : List Part := []) : Verdict × List Part := Id.run do
+  let mut out : Verdict := {}
+  let mut done := done
+  let mut todo := todo
+  for _ in [0:400] do
+    match todo with
+    | [] => break
+    | x :: rest =>
+      todo := rest
+      if done.contains x then continue
+      done := x :: done
+      let v := keeps s x (match x.self with | .contract _ c => s!"{c}.{x.fn}" | _ => x.fn)
+      out := { failed := out.failed ++ v.failed, early := out.early ++ v.early }
+      todo := v.parts.foldl (fun l y => if done.contains y || l.contains y then l else l ++ [y]) todo
+  if !todo.isEmpty then out := { failed := s.known.map (·.q, "too many functions", []) }
+  return (out, done)
+
+/-! ## Tests -/
+
+/-- Does this contract define `any-call` as it has to be? -/
+def anyCall (c : Contract) : Bool := match lookup c.fns "any-call" with
+  | some fd => fd.kind = .priv && fd.params.isEmpty && (fd.body matches .lit (.bool true))
+  | none => false
+
+/-- How often an expression names `any-call`. -/
+partial def asks (e : Expr) : Nat := (if e matches .call "any-call" _ then 1 else 0) + ((children e).map asks).sum
+
+/-- Does it name `any-call` where the contract acts as itself, or where what is moved is held against a limit? `touches` doesn't see that. -/
+partial def asksAs (e : Expr) : Bool := match e with
+  | .asContract .. | .asSelf _ | .restrict .. => 0 < asks e
+  | _ => (children e).any asksAs
+
+/-- That the test passes if `any-call` turns the storage `log` into `log'`. -/
+def Property.relates (q : Property) (w : World) (log log' : List Entry) : M (Option T) := do
+  let g ← get
+  set { g with cut := false }
+  let rs ← Explore.run { w, self := q.self, sender, caller, any := some (.state log'), test := true, env := q.fn.params.zip q.unknowns } q.fn.body { store := { log } }
+  let new ← get
+  modify ({ · with cut := g.cut })
+  -- what a contract that isn't here says can change without a call to one that is
+  if new.cut || g.gaps.length < new.gaps.length || rs.any (!·.1.steps.isEmpty) then return none
+  return some <| orT <| rs.filterMap fun (p, e) => match e with
+    | .val t | .ret t => some (andT ((p.facts.reverse.map fun f => if f.holds then f.t else notT f.t) ++ [isOkT t]))
+    | _ => none
+
+/-- Does the test pass for several calls together, if it does for each? This has to be a test that only looks at the storage. -/
+def chains (s : Setting) (q : Property) : Bool :=
+  let one : List Entry := [.unseen 1]
+  let two : List Entry := .unseen 2 :: one
+  let go : M Bool := do
+    let some a ← q.relates s.w [] one | return false
+    let some b ← q.relates s.w one two | return false
+    let some c ← q.relates s.w [] two | return false
+    return (← possible s (q.needs s.w) q [(a, true), (b, true), (c, false)] two [[], one]).isNone
+  (go.run { fuel := budget, next := 3 }).1
+
+/-- Can the test return an error, or abort in its own code, if all properties hold before? `any` is what `any-call` stands for, and
+`matter` are the public functions that may change what the test looks at. If the test
+`chains`, then it passes for a loop or a contract that isn't here, too, provided that it does for all that may run in it: these are the
+second list, after those that have to keep the properties. -/
+def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any : Option Part) (short : Option Nat) : Option (List Lit) × List Part × List Part × Bool := Id.run do
+  let shape : Shape → Option Shape := fun | .trait _ => some .principal | t => some t
+  let there := q.needs s.w ++ (any.map (s.below ·.self)).getD []
+  let any := any.bind fun x => (s.w.find x.self x.fn).map fun fd => Any.call x.self x.fn x.sender x.caller ((fd.params.zip fd.types).map fun (n, t) => app (.input s!"any-call {n}") [] (shape t))
+  let go : M (Option (List Lit) × List Part × List Part × Bool) := do
+    let start : Path := { facts := outsiders s.w [sender, caller, sender', caller'] }
+    let rs ← run { w := s.w, self := q.self, sender, caller, short, any, test := true, env := q.fn.params.zip q.unknowns } q.fn.body start
+    let rs ← callFn.settleAll .priv start rs
+    let g ← get
+    if g.cut || guessed g then return (some [], [], [], g.cut)
+    let mut parts : List Part := []
+    let mut also : List Part := []
+    for (p, e) in rs do
+      let wrong : List Lit := match e with | .val t | .ret t => [(isOkT t, false)] | .abort _ => []
+      let (before, more, _) ← settled s there none p [[]]
+      parts := parts ++ more.filter (!parts.contains ·)
+      let mut said : List Lit := []
+      if chain then
+        for log in before do
+          let n? := match log with | .blur n _ :: _ | .unseen n :: _ => some n | _ => none
+          let some n := n? | continue
+          let some step := g.steps.find? (·.n = n) | continue
+          let some runs := Step.runs { s with entries := matter } step none | continue
+          let rest := log.dropWhile fun | .blur m _ | .unseen m => m == n | _ => false
+          let some t ← q.relates s.w rest log | continue
+          said := said ++ [(t, true)]
+          -- others can call as well, unless only functions that are here run
+          let calls := matter.flatMap fun x => (([sender, sender'] ++ if isOurs s.w step.sender then [step.sender] else []).map fun t => { x with sender := t, caller := caller' })
+          also := (runs ++ if step.part.isSome then [] else calls).foldl (fun l x => if l.contains x then l else l ++ [x]) also
+      if let some m ← possible s there q (p.facts.map Lit.ofFact ++ wrong ++ said) p.store.log before then return (some m, [], [], false)
+    return (none, parts, also, false)
+  return (go.run { fuel := budget }).1
+
+/-- Can the test fail? Then for which function in the place of `any-call`, and when. -/
+def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) : Option (String × List Lit) × List Part := Id.run do
+  let some c := s.w.contract q.self | return (some ("the test itself", []), done)
+  let bodies := (reached s.w 2000 [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
+  let n := asks q.fn.body
+  if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
+  if asksAs q.fn.body then return (some ("the test itself, which may not use any-call in as-contract or restrict-assets?", []), done)
+  if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
+  let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
+  let matter := all.filter fun x =>
+    -- it can't change what the test looks at, so that is as if nothing had happened
+    let writes := loopCells s.w x.self x.fn
+    !(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)
+  -- a contract that isn't here can move STX by itself
+  let chain := n = 1 && !cells.contains .stx && (bodies.all fun (p, _, fd) => fd.kind != .pub && (fd.body.writes p).isEmpty) && chains s q
+  let mut done := done
+  let mut seen : List (Option Part) := []
+  let mut todo : List (Option Part) := none :: if n = 0 then [] else matter.map some
+  for _ in [0:1000] do
+    let x :: rest := todo | break
+    todo := rest
+    if seen.contains x then continue
+    seen := x :: seen
+    let name := match x with | some { self := .contract _ c, fn, .. } => s!"{c}.{fn} as any-call" | _ => "the test itself"
+    let mut last : Option (List Lit) × List Part × List Part × Bool := (some [], [], [], true)
+    for short in [none, some 8, some 3, some 1] do
+      last := passes s q matter chain x short
+      if !last.2.2.2 then break
+    match last with
+    | (some m, _, _, cut) => return (some (if cut then s!"{name}, which isn't followed to its end" else name, m), done)
+    | (none, parts, also, _) =>
+      let (v, kept) := if s.known.isEmpty then ({}, done) else keepAll s parts done
+      if let some (_, at_, m) := v.failed.head? then return (some (at_, m), done)
+      done := kept
+      todo := todo ++ also.map some
+  if !todo.isEmpty then return (some ("too many functions", []), done)
+  return (none, done)
+
 /-- All properties of these contracts, but those that are known to be `broken`, which would only stand in the way. -/
 def prove (w : World) (broken : List String := []) : List (Property × Answer) := Id.run do
-  let all := ((properties w).filter fun q => !broken.contains q.name).map fun q => (q, about w q)
+  let (tests, states) := ((properties w).filter fun q => !broken.contains q.name).partition (·.isTest)
+  let all := states.map fun q => (q, about w q)
   let mut answers : List (Property × Answer) := all.filterMap fun (q, k) => if k.isNone then some (q, .open_ "the property itself, which isn't followed to its end" []) else none
   let mut known := all.filterMap (·.2)
   let start (l : List Known) (answers : List (Property × Answer)) (v : Verdict) : List Known × List (Property × Answer) :=
     (l.filter fun k => v.failed.all (·.1.name ≠ k.q.name), answers ++ (v.failed.foldl (fun l f => if l.any fun g => g.1.name = f.1.name then l else l ++ [f]) []).map fun (q, a, m) => (q, .open_ a m))
   let under := w.map fun c => (c.id, below w c.id)
   let entries := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (c.id, n) else none
+  let mut kept : Setting × List Part := ({ w, known := [], under }, [])
   for _ in [0:all.length + 1] do
     if known.isEmpty then break
     let cells := (known.flatMap (·.cells)).eraseDups
@@ -662,22 +834,19 @@ def prove (w : World) (broken : List String := []) : List (Property × Answer) :
     for c in w do
       let v := deployed s c
       out := { failed := out.failed ++ v.failed, early := out.early ++ v.early, parts := out.parts ++ v.parts }
-    let mut done : List Part := []
-    let mut todo := entries ++ out.parts
-    for _ in [0:400] do
-      match todo with
-      | [] => break
-      | x :: rest =>
-        todo := rest
-        if done.contains x then continue
-        done := x :: done
-        let v := keeps s x (match x.self with | .contract _ c => s!"{c}.{x.fn}" | _ => x.fn)
-        out := { failed := out.failed ++ v.failed, early := out.early ++ v.early }
-        todo := v.parts.foldl (fun l y => if done.contains y || l.contains y then l else l ++ [y]) todo
-    if !todo.isEmpty then out := { failed := known.map (·.q, "too many functions", []) }
+    let (v, seen) := keepAll s (entries ++ out.parts)
+    out := { failed := out.failed ++ v.failed, early := out.early ++ v.early }
+    kept := (s, seen)
     if out.failed.isEmpty then break
     if !out.early.isEmpty then out := { failed := out.early }
     (known, answers) := start known answers out
-  return all.map fun (q, _) => (q, ((answers.find? (·.1.name = q.name)).map (·.2)).getD .proved)
+  let mut out := all.map fun (q, _) => (q, ((answers.find? (·.1.name = q.name)).map (·.2)).getD .proved)
+  -- those that are left hold whenever a call starts
+  let s := { kept.1 with known }
+  for q in tests do
+    let (m, done) := testFails s q (entries.map fun (p, f) => ⟨p, f, sender, caller, none⟩) (if known.isEmpty then [] else kept.2)
+    kept := (kept.1, done)
+    out := out ++ [(q, match m with | some (a, m) => .open_ a m | none => .proved)]
+  return out
 
 end Clarity.Prove
