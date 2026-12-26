@@ -7,5 +7,5 @@
 (if (> stacks-block-height u50) (contract-call? .gate set-late u5) (ok true))
 (contract-call? .gate reset)
 (define-private (copy (i uint) (done uint)) (begin (unwrap-panic (contract-call? .gate copy)) done))
-(if (> stacks-block-height u50) (fold copy (list u1 u2) u0) u0)
+(if (> stacks-block-height u50) (fold copy (contract-call? .gate get-rounds) u0) u0)
 (contract-call? .gate clear)

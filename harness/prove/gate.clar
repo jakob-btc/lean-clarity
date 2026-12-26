@@ -24,6 +24,8 @@
 ;; .user calls this in a loop when it is deployed late, and clears `before` only then
 (define-data-var before uint u5)
 (define-data-var copied uint u0)
+(define-data-var rounds (list 5 uint) (list u1))
+(define-read-only (get-rounds) (var-get rounds))
 (define-read-only (get-before) (var-get before))
 (define-public (copy) (begin (asserts! (is-eq contract-caller .user) (err u1)) (ok (var-set copied (var-get before)))))
 (define-public (clear) (begin (asserts! (is-eq contract-caller .user) (err u1)) (ok (var-set before u0))))
