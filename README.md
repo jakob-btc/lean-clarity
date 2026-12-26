@@ -11,11 +11,14 @@ contract breaks a proved property, the build fails.
 - **Parser and interpreter** for Clarity 1 to 7, with every built-in function.
 - **Answers without writing proofs**: `lake exe clarity check Clarinet.toml` says who can call each public function of your project,
   whose money it can move and what it can change, and [where to look first](docs/guide.md#look-at-your-contracts-first).
+- **Two experimental commands**, also without writing proofs: `clarity explore` lists [every way a function can
+  end](docs/guide.md#see-every-way-a-function-can-end), and `clarity prove` tries to [prove or break a property written in
+  Clarity](docs/guide.md#try-to-prove-a-property-without-lean). These programs are tested, not proven.
 - **Proof tactics** that run a contract on unknown inputs and split on every way it can end.
 - **Tested against the official VM.** Thousands of calls, to hand-written and to randomly generated contracts, are recorded with the
   Clarinet SDK, replayed in Lean, and must match.
 
-> **Status: 0.2.** That the model matches the VM is tested, not proved. Read [what you have to
+> **Status: 0.3.** That the model matches the VM is tested, not proved. Read [what you have to
 > trust](docs/model.md#what-you-have-to-trust) and the [known differences](docs/model.md#known-differences-from-the-vm) before you
 > rely on a result.
 
