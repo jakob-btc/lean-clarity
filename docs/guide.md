@@ -143,7 +143,7 @@ defaultTargets = ["Proofs"]
 [[require]]
 name = "lean-clarity"
 git = "https://github.com/jakob-btc/lean-clarity"
-rev = "v0.2.1" # a fixed version, since an update can break proofs
+rev = "v0.3.0" # a fixed version, since an update can break proofs
 
 # Rebuild the proofs when a contract changes.
 [[input_dir]]
@@ -163,6 +163,10 @@ last build would still look good.
 
 The number after `version` in `clarity_contract` is the Clarity version that the contract was deployed with, from 1 to 7.
 
+**From 0.2 to 0.3:** the model now checks declared types wherever the VM does, so some proofs need changes. A call whose arguments don't have
+the declared types aborts, and so does storing such a value. Use `world.Typed s` for what storage holds, instead of your own definition.
+`FnDef` has a new field `types`, and `Decls.params` is gone.
+
 ## Reference
 
 | To | Use |
@@ -178,7 +182,7 @@ The number after `version` in `clarity_contract` is the Clarity version that the
 | Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
 | Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
 | Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
-| Show what a function can't change | `callN_changesOnly (by decide +kernel)`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
+| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
 | Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
 | Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
 | Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
