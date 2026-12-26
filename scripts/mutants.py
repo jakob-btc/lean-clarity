@@ -203,7 +203,7 @@ EXPLORING = [
     ("explore: a sum may be too large", "abortIf p (ltT (num maxUint) t) .overflow (value · t)", "value p t", "| .add, a :: r"),
     ("explore: a difference may be negative", "abortIf p (ltT a b) .underflow (value · r)", "value p r", "| .sub, false"),
     ("explore: division by zero", "abortIf p (zero b) .divByZero (value · r)", "value p r", "| .div, false"),
-    ("explore: a product fits because it is a number", "if t.head = .op .mul || t.head = .op .pow then", "if false then", "def bounds"),
+    ("explore: a product fits because it is a number", "if t.head = .op .mul || t.head = .op .pow || t.hasSum then", "if t.hasSum then", "def bounds"),
     ("explore: an unwrapped none is another abort", ".unwrapPanic fun", ".check fun", "| .unwrapPanic, [a]"),
     ("explore: map-insert replaces", "(value · no) fun p", "(fun p => value (p.write (.map me n) k (someT v)) no) fun p", "| .mapInsert n t _"),
     ("explore: map-delete says that it did nothing", "(isSomeT (entry n t k))", "(notT (isSomeT (entry n t k)))", "| .mapDelete n t"),
