@@ -94,7 +94,7 @@ and broke 9 with calls that the official VM confirms. For 2 it doesn't know.
 - What the model does is what the VM does, apart from the differences below.
 - `Clarity.Explore` lists every way in which a function can end, and `Clarity.Prove` refutes only what can't be. Neither is proven. Both are
   tested: see [development](development.md).
-- The contracts of the project are deployed as they are, each after those that it and its properties call. There may be calls and blocks in
+- The contracts of the project are deployed as they are, each after those that it calls. There may be calls and blocks in
   between. Nobody can act as one of them from outside.
 - A contract outside the project may do anything that a contract can. It can only change the project's storage and tokens by calling
   its public functions.

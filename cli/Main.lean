@@ -286,7 +286,7 @@ def main (args : List String) : IO UInt32 := do
       if tests.isEmpty then return c
       -- public functions for tests aren't deployed
       let all ← Parse.contract id v (src ++ "\n" ++ tests)
-      if (all.init.drop c.init.length).any fun (n, e) => n.isNone || !(e.writes id).isEmpty || !(e.calls [] id).isEmpty || !(Prove.named e).isEmpty then throw s!"{beside} runs code when it is deployed, but it never is"
+      if (all.init.drop c.init.length).any fun (n, e) => n.isNone || !(e.writes id).isEmpty || !(e.calls [] id).isEmpty || !(Prove.named c [e]).isEmpty then throw s!"{beside} runs code when it is deployed, but it never is"
       return { all with fns := all.fns.filter fun (f, fd) => fd.kind != .pub || (lookup c.fns f).isSome }
     loaded := loaded ++ [({ s with version := s.version <|> o.version }, result)]
   let world := loaded.filterMap (·.2.toOption)

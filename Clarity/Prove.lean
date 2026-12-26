@@ -214,7 +214,9 @@ def properties (w : World) : List Property :=
   let all : List Property := w.flatMap fun c => c.fns.filterMap fun (n, f) =>
     if n.startsWith "invariant-" && f.kind = .readOnly then some { self := c.id, called := n, fn := f } else none
   all.map fun q => if (all.filter (·.called = q.called)).length ≤ 1 then q else
-    { q with name := (match q.self with | .contract _ c => s!"{c}." | _ => "") ++ q.called }
+    let short : Principal → String | .contract _ c => c | p => p.text
+    let clash := all.any fun r => r.called = q.called && r.self ≠ q.self && short r.self = short q.self
+    { q with name := s!"{if clash then q.self.text else short q.self}.{q.called}" }
 
 /-! ## Which contracts are there -/
 
@@ -227,18 +229,36 @@ def children : Expr → List Expr
   | .asContract _ es b => es ++ [b]
   | .restrict o _ es b => o :: es ++ [b]
 
-/-- The contracts that an expression names in its calls. It can't be deployed before them. -/
-partial def named (e : Expr) : List Principal := (match e with | .callContract p .. => [p] | _ => []) ++ (children e).flatMap named
+/-- The contracts that an expression calls by name, itself or through functions of its own contract `c`. It can't run before they are
+deployed. -/
+def named (c : Contract) (es : List Expr) : List Principal := Id.run do
+  let rec parts : Nat → Expr → List Expr | 0, e => [e] | n + 1, e => e :: (children e).flatMap (parts n)
+  let mut out : List Principal := []
+  let mut done : List String := []
+  let mut todo := es
+  for _ in [0:c.fns.length + 1] do
+    let all := todo.flatMap (parts 1000)
+    out := out ++ all.filterMap fun | .callContract p .. => some p | _ => none
+    let fns := (all.filterMap fun | .call f _ | .fold f .. | .map f _ | .filter f _ => some f | _ => none).eraseDups.filter (!done.contains ·)
+    done := done ++ fns
+    todo := fns.filterMap fun f => (lookup c.fns f).map (·.body)
+  return out.eraseDups
 
-/-- This contract and those that must have been deployed before it. -/
+/-- This contract and those that must have been deployed before it, for what it runs then and for its public functions. What only its
+properties call doesn't count, since these aren't deployed. -/
 def below (w : World) (p : Principal) : List Principal := Id.run do
   let mut out := [p]
   let mut todo := [p]
   for _ in [0:w.length + 1] do
-    todo := ((todo.filterMap w.contract).flatMap fun c => (c.init.map (·.2) ++ c.fns.map (·.2.body)).flatMap named).eraseDups.filter fun q =>
+    todo := ((todo.filterMap w.contract).flatMap fun c => named c (c.init.map (·.2) ++ (c.fns.filter (·.2.kind = .pub)).map (·.2.body))).eraseDups.filter fun q =>
       (w.contract q).isSome && !out.contains q
     out := out ++ todo
   return out
+
+/-- The contracts that have to be there for the property to mean anything. -/
+def Property.needs (q : Property) (w : World) : List Principal :=
+  let called := ((w.contract q.self).map fun c => named c [q.fn.body]).getD []
+  (below w q.self ++ (called.filter fun p => (w.contract p).isSome).flatMap (below w)).eraseDups
 
 /-- Its arguments, and who asks. -/
 def Property.unknowns (q : Property) : List T := (q.fn.params.zip q.fn.types).map fun (n, t) =>
@@ -287,6 +307,8 @@ structure Known where
   q : Property
   reads : List (Cell × T)
   cells : List Cell
+  /-- `Property.needs` -/
+  needs : List Principal
 
 /-- For following one function. -/
 def budget : Nat := 100000
@@ -297,6 +319,8 @@ structure Part where
   fn : String
   sender : T
   caller : T
+  /-- The contract that is being deployed meanwhile. Nothing holds yet that needs it. -/
+  during : Option Principal := none
 deriving BEq
 
 structure Setting where
@@ -324,7 +348,7 @@ def Known.instances (k : Known) (reads : List (Cell × T)) : List (List T) := Id
 def Lit.ofFact (f : Fact) : Lit := (f.t, f.holds)
 
 /-- Does the property hold on the storage that `p` leaves, given that all do on those in `before`? Otherwise, what may be the case.
-The contracts in `there` are deployed, and so are those that `q` needs. Nothing is known of what the others say. -/
+The contracts in `there` are deployed, and so are those that `q` needs. A property that needs another one may not hold yet. -/
 def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (before : List (List Entry)) (alter : T → T := id) (more : List Lit := []) : M (Option (List Lit)) := do
   let gaps := (← get).gaps.length
   modify ({ · with fuel := budget })
@@ -339,7 +363,8 @@ def holds (s : Setting) (there : List Principal) (q : Property) (p : Path) (befo
     -- only the properties that have to do with it, by the storage they read, or with one that has
     let mut cells := (terms.filterMap readOf).map (·.1)
     let mut related : List Known := []
-    let usable := s.known.filter fun k => (there ++ s.below q.self).contains k.q.self
+    let there := there ++ ((s.known.find? (·.q.name = q.name)).map (·.needs)).getD []
+    let usable := s.known.filter (·.needs.all there.contains)
     for _ in usable do
       let new := usable.filter fun k => k.cells.any cells.contains && related.all (·.q.name ≠ k.q.name)
       if new.isEmpty then break
@@ -374,7 +399,7 @@ def isOurs (w : World) (t : T) : Bool := match t.val with
 
 /-- The storage at which all properties hold on this path, the start first, and what that relies on. Then those that don't hold when a call
 starts. -/
-def settled (s : Setting) (there : List Principal) (p : Path) (start : List (List Entry)) : M (List (List Entry) × List Part × List (Property × List Lit)) := do
+def settled (s : Setting) (there : List Principal) (during : Option Principal) (p : Path) (start : List (List Entry)) : M (List (List Entry) × List Part × List (Property × List Lit)) := do
   let mut early : List (Property × List Lit) := []
   let mut before := start
   let mut parts : List Part := []
@@ -386,14 +411,14 @@ def settled (s : Setting) (there : List Principal) (p : Path) (start : List (Lis
     let from_ := log.dropWhile fun | .blur m _ | .unseen m => m != n | _ => true
     let rest := from_.dropWhile fun | .blur m _ | .unseen m => m == n | _ => false
     let some step := (← get).steps.find? (·.n = n) | continue
-    let part := step.part.map fun (q, f) => (⟨q, f, step.sender, if q = step.self then step.caller else lit (.principal step.self)⟩ : Part)
+    let part := step.part.map fun (q, f) => (⟨q, f, step.sender, if q = step.self then step.caller else lit (.principal step.self), during⟩ : Part)
     -- a contract that isn't here can call back, for whom it was called
     let own := part.isNone && isOurs s.w step.sender
     if own && step.sender.val.isNone then continue
     -- or it is one of these, and is called by this contract
     let called := if part.isSome then [] else (step.expr.calls s.w step.self).filterMap fun (q, f) =>
-      if q ≠ step.self && (s.w.find q f).any (·.kind = .pub) then some (⟨q, f, step.sender, lit (.principal step.self)⟩ : Part) else none
-    let needs := part.toList ++ called ++ if own then s.entries.map ({ · with sender := step.sender }) else []
+      if q ≠ step.self && (s.w.find q f).any (·.kind = .pub) then some (⟨q, f, step.sender, lit (.principal step.self), during⟩ : Part) else none
+    let needs := part.toList ++ called ++ if own then s.entries.map ({ · with sender := step.sender, during }) else []
     let mut fine := true
     for k in s.known do
       if let some m ← holds s there k.q { p with store := { p.store with log := rest } } before then
@@ -418,6 +443,7 @@ def guessed (g : Progress) : Bool := g.gaps.contains "a value of an unknown type
 
 /-- Do the properties hold after each way that `f` can end, if they do before? Calls with more than `short` ways to end are parts. -/
 def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Verdict × Bool := Id.run do
+  let s := match x.during with | some c => { s with known := s.known.filter (!·.needs.contains c) } | none => s
   let some fd := s.w.find x.self x.fn | return ({ failed := s.known.map (·.q, name, []) }, false)
   let go : M (Verdict × Bool) := do
     let args := (fd.params.zip fd.types).map fun (n, t) => app (.input n) [] (some (match t with | .trait _ => .principal | t => t))
@@ -432,7 +458,7 @@ def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Ve
     for (p, e) in rs do
       if e matches .abort _ then continue
       if p.store.log.isEmpty then continue
-      let (before, parts, early) ← settled s there p [[]]
+      let (before, parts, early) ← settled s there x.during p [[]]
       out := { out with early := out.early ++ (early.filter fun (q, _) => out.early.all (·.1.name ≠ q.name)).map fun (q, m) => (q, s!"{name}, before a call or a loop in it", m), parts := out.parts ++ parts.filter fun y => !out.parts.contains y }
       for k in s.known do
         if out.failed.any (·.1.name = k.q.name) then continue
@@ -465,12 +491,13 @@ def later (s : Setting) : Verdict := Id.run do
     return out
   return (go.run { fuel := budget }).1
 
-/-- Do they hold once `c` is deployed? Nobody can call it before, so its own storage is as it left it. Its properties have to follow from
-that alone. Those of contracts that may be there already have to be kept, as by a call. -/
+/-- Do they hold once `c` is deployed? Nobody can call it before, so its own storage is as it left it. Its properties, and those
+of others that need it, have to follow from that alone. Those that may hold already have to be kept, as by a call. -/
 def deployed (s : Setting) (c : Contract) : Verdict := Id.run do
   let who := lit (.principal (.standard (principalCode c.id)))
-  let mine := s.known.filter (·.q.self = c.id)
-  let s := { s with known := s.known.filter fun k => !(s.below k.q.self).contains c.id }
+  -- but not those of contracts that can only be deployed later
+  let mine := s.known.filter fun k => k.needs.contains c.id && (k.q.self = c.id || !(s.below k.q.self).contains c.id)
+  let s := { s with known := s.known.filter (!·.needs.contains c.id) }
   let there := (s.below c.id).filter (· ≠ c.id)
   let name := match c.id with | .contract _ n => s!"the deployment of {n}" | _ => "deployment"
   let go : M Verdict := do
@@ -491,7 +518,7 @@ def deployed (s : Setting) (c : Contract) : Verdict := Id.run do
         let p := { p with store := { p.store with log := log.filter own ++ log.filter (!own ·) } }
         if let some m ← holds { s with known := [] } [] k.q p [] then out := { out with failed := out.failed ++ [(k.q, name, m)] }
       if log.all own then continue
-      let (before, parts, early) ← settled s there p [[]]
+      let (before, parts, early) ← settled s there c.id p [[]]
       out := { out with early := out.early ++ early.map fun (q, m) => (q, s!"{name}, before a call or a loop in it", m), parts := out.parts ++ parts }
       for k in s.known do
         if out.failed.any (·.1.name = k.q.name) then continue
@@ -505,7 +532,7 @@ def about (w : World) (q : Property) : Option Known := Id.run do
   let some t := t | return none
   if guessed g then return none
   let reads := (subterms t).filterMap readOf
-  return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := (reads.map (·.1)).eraseDups }
+  return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := (reads.map (·.1)).eraseDups, needs := q.needs w }
 
 inductive Answer where
   | proved
@@ -527,7 +554,7 @@ def prove (w : World) (broken : List String := []) : List (Property × Answer) :
     let entries : List Part := entries.filterMap fun (p, n) =>
       let writes := loopCells w p n
       -- it can't touch what they are about
-      if writes.all (!cells.contains ·) && changesOnly w p n writes then none else some ⟨p, n, sender, caller⟩
+      if writes.all (!cells.contains ·) && changesOnly w p n writes then none else some { self := p, fn := n, sender, caller }
     let s : Setting := { w, known, entries, under }
     let mut out := later s
     for c in w do
