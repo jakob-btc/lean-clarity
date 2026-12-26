@@ -14,15 +14,16 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
-for name, least in (("answers", 9), ("all", 0)):
+for name, least in (("answers", {"proved": 10, "broken": 25}), ("all", {})):
     answers = json.load(open(f"{sys.argv[1]}/{name}.json"))
-    said = {a["property"]: a["answer"] for a in answers}
+    said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "broken", "unknown")}
     print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")
     bad |= bool(wrong) or not said
-    if count["proved"] < least: print("too few are proved"); bad = 1
+    for a, n in least.items():
+        if count[a] < n: print(f"fewer than {n} are {a}"); bad = 1
 sys.exit(bad)
 PY
 scripts/node.sh node harness/prove.mjs harness/prove "$at/answers.json"

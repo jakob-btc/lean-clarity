@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import Clarity.Effects
+import Clarity.Cells
 import Clarity.Check
 
 /-!

@@ -121,8 +121,10 @@ Proved by a program that isn't itself proven, for what docs/model.md takes for g
 There are three answers:
 
 - **Proved:** it holds after deployment, and every public function of the project keeps it, whoever calls it and with any arguments. So
-  does the passing of time. This also covers contracts outside the project that are called on the way and call back.
-- **Broken:** these calls lead to a state in which it isn't true. They come from trying short random runs in the model.
+  do the passing of time and the deployment of the project's other contracts. This also covers contracts that are given as a trait, and
+  those outside the project that are called on the way and call back.
+- **Broken:** in the model, these calls lead to a state in which it isn't true. They come from trying short random runs. The VM can still
+  differ, mostly for calls that come back to a function that is still running, which it refuses. The answer then says so.
 - **Don't know:** neither worked. It names the function for which the proof failed, and the case.
 
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it

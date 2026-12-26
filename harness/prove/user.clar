@@ -1,0 +1,8 @@
+(define-trait hook ((run (uint) (response bool uint))))
+(define-trait hook-as ((run-as (uint) (response bool uint))))
+(define-data-var own uint u0)
+(define-public (go (h <hook>)) (contract-call? h run u5))
+(define-public (go-as (h <hook-as>)) (as-contract? () (try! (contract-call? h run-as u5))))
+(define-public (set-own (x uint)) (ok (var-set own x)))
+(if (> stacks-block-height u50) (contract-call? .gate set-late u5) (ok true))
+(contract-call? .gate reset)

@@ -9,3 +9,11 @@ clarity_version = 4
 [contracts.coin]
 path = "../../Examples/coin.clar"
 clarity_version = 4
+
+[contracts.gate]
+path = "gate.clar"
+clarity_version = 4
+
+[contracts.user]
+path = "user.clar"
+clarity_version = 4

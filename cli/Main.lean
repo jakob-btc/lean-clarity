@@ -44,6 +44,7 @@ whose name starts with invariant-, in the contract or in contract.tests.clar bes
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
+  --runs       for prove: try this many random runs on every property, those it proves included; 0 for none
   --json       print the result as JSON"
 
 partial def options (o : Options) : List String → Except String Options
@@ -219,7 +220,7 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
   if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
   return if results.all (·.2.toOption.isSome) then 0 else 1
 
-/-- Exits with 1 if a property is broken. -/
+/-- Exits with 1 if a property is broken, and with 0 if there are only some that it doesn't know about. -/
 def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
   let all := Prove.properties world
   if all.isEmpty then IO.eprintln "no properties found"; return 2
@@ -235,7 +236,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
   if o.json then
     IO.println (Lean.Json.arr (all.map fun q =>
       let a := (told.find? (·.1.name = q.name)).map (·.2)
-      .mkObj <| [("property", .str q.name), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
+      .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
             .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)]
         | none, some .proved => [("answer", .str "proved")]
@@ -246,6 +247,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
     | some b, _ =>
       IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
+      if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
     | none, some .proved => IO.println s!"✓ {q.name} is proved"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
@@ -284,6 +286,7 @@ def main (args : List String) : IO UInt32 := do
       if tests.isEmpty then return c
       -- public functions for tests aren't deployed
       let all ← Parse.contract id v (src ++ "\n" ++ tests)
+      if (all.init.drop c.init.length).any fun (n, e) => n.isNone || !(e.writes id).isEmpty || !(e.calls [] id).isEmpty || !(Prove.named e).isEmpty then throw s!"{beside} runs code when it is deployed, but it never is"
       return { all with fns := all.fns.filter fun (f, fd) => fd.kind != .pub || (lookup c.fns f).isSome }
     loaded := loaded ++ [({ s with version := s.version <|> o.version }, result)]
   let world := loaded.filterMap (·.2.toOption)

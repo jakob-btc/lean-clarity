@@ -23,19 +23,8 @@ structure Broken where
   calls : List Call
   /-- The arguments for which the property isn't true then. -/
   args : List Value
-  result : Option Value
 
-mutual
-partial def literals : Expr → List Value
-  | .lit v => [v]
-  | .var _ => []
-  | .ret e | .tryE e | .filter _ e | .asSelf e => literals e
-  | .let1 _ a b | .seq a b | .unwrapE a b | .unwrapErrE a b | .fold _ a b => literals a ++ literals b
-  | .ite a b c | .matchOpt a _ b c | .matchRes a _ b _ c => literals a ++ literals b ++ literals c
-  | .op _ es | .tuple _ es | .call _ es | .callContract _ _ es | .callTrait _ _ _ es | .map _ es => es.flatMap literals
-  | .asContract _ es b => es.flatMap literals ++ literals b
-  | .restrict o _ es b => literals o ++ es.flatMap literals ++ literals b
-end
+partial def literals (e : Expr) : List Value := (match e with | .lit v => [v] | _ => []) ++ (children e).flatMap literals
 
 partial def parts_ : Value → List Value
   | v@(.some a) | v@(.ok a) | v@(.err a) => v :: parts_ a
@@ -91,20 +80,11 @@ partial def Pool.value (o : Pool) (used : List Value) (t : Shape) : R Value := d
 
 def depth : Nat := 64
 
-def first : State := { var _ _ := none, map _ _ _ := none, ft _ _ _ := 0, supply _ _ := 0, stx := fun | .standard _ => 100000000000000 | _ => 0
+def first : State := { var _ _ := none, map _ _ _ := none, ft _ _ _ := 0, supply _ _ := 0, stx := fun | .standard _ => 100000000000000 | _ => 0, stxSupply := 1000000000000000
                        moved := [], events := [], time := 1700000000, height := 10, burnHeight := 1000, tenureHeight := 10 }
 
-/-- The contracts, each after those that it calls. -/
-def inOrder (w : World) : World := Id.run do
-  let calls (c : Contract) : List Principal := ((c.init.map (·.2) ++ c.fns.map (·.2.body)).flatMap fun e => (e.calls w c.id).map (·.1)).filter (· ≠ c.id)
-  let mut left := w.map fun c => (c, (calls c).filter fun p => (w.contract p).isSome)
-  let mut out : World := []
-  for _ in [0:w.length] do
-    let (now, later) := left.partition fun (_, ps) => ps.all fun p => out.any (·.id = p)
-    if now.isEmpty then break
-    out := out ++ now.map (·.1)
-    left := later
-  return out ++ left.map (·.1)
+/-- The contracts, each after those that it needs. -/
+def inOrder (w : World) : World := (w.map fun c => (c, (below w c.id).length)).mergeSort (·.2 ≤ ·.2) |>.map (·.1)
 
 /-- The state after deployment. What depends on a contract that isn't
 here is left out; if that matters, the calls fail here or on the VM. -/
@@ -113,8 +93,9 @@ def setUp (w : World) : Option State := (inOrder w).foldlM (init := first) fun s
   | .stuck _ => some <| c.init.foldl (init := s) fun s i => match deploy w depth { c with init := [i] } s with | .ok _ s => s | _ => s
   | _ => none
 
-def Property.ask (q : Property) (w : World) (args : List Value) (s : State) : Option Value :=
-  match callN w depth true ⟨users.headD (.standard 0), users.headD (.standard 0), users.headD (.standard 0)⟩ q.self q.name args s with | .ok v _ => some v | _ => none
+/-- Is it not true? If the model can't tell, such as when it asks a contract that isn't here, that doesn't count. -/
+def Property.fails (q : Property) (w : World) (args : List Value) (s : State) : Bool :=
+  match callN w depth true ⟨users.headD (.standard 0), users.headD (.standard 0), users.headD (.standard 0)⟩ q.self q.called args s with | .ok v _ => v != .bool true | .stuck _ => false | _ => true
 
 /-- Make the call, if it succeeds. -/
 def Call.run (c : Call) (w : World) (s : State) : Option State :=
@@ -124,13 +105,17 @@ def Call.run (c : Call) (w : World) (s : State) : Option State :=
   | _ => none
 
 def stillBroken (w : World) (q : Property) (s : State) (b : Broken) : Bool := match b.calls.foldlM (fun s c => c.run w s) s with
-  | some s => q.ask w b.args s != some (.bool true)
+  | some s => q.fails w b.args s
   | none => false
 
 /-- Leave out the calls that aren't needed. -/
 def shorten (w : World) (q : Property) (s : State) (b : Broken) : Broken := (List.range b.calls.length).reverse.foldl (init := b) fun b i =>
   let less := { b with calls := b.calls.eraseIdx i }
   if stillBroken w q s less then less else b
+
+/-- Can one of the calls come back to a function that is still running? The VM refuses that, and the model doesn't. -/
+def Broken.returns (b : Broken) (w : World) : Bool := b.calls.any fun c =>
+  (reached w 1000 [(c.target, c.fn)] []).any fun (p, f) => (w.find p f).any fun fd => (reached w 1000 (fd.body.calls w p) []).contains (p, f)
 
 def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × Broken) := Id.run do
   let some s0 := setUp w | return []
@@ -159,9 +144,8 @@ def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × 
         for _ in [0:if q.fn.types.isEmpty then 1 else 4] do
           let (args, g') := (q.fn.types.mapM (o.value used)).run g
           g := g'
-          let v := q.ask w args s
-          if v != some (.bool true) then
-            let b := shorten w q s0 { calls, args, result := v }
+          if q.fails w args s then
+            let b := shorten w q s0 { calls, args }
             found := (q.name, b) :: found
             break
   return found
