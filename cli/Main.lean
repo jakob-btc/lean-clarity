@@ -238,14 +238,17 @@ def prove_ (o : Options) (world : World) (failed : Bool) : IO UInt32 := do
       let a := (told.find? (·.1.name = q.name)).map (·.2)
       .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
-            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)]
+            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ if !q.isTest then [] else
+              [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
+                | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
+                | none => [])]
         | none, some .proved => [("answer", .str "proved")]
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
         | none, none => [("answer", .str "unknown")]).toArray).pretty
   else for q in all do
     match broken.lookup q.name, (told.find? (·.1.name = q.name)).map (·.2) with
     | some b, _ =>
-      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if b.calls.isEmpty then "right after deployment" else "after"}"
+      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
       if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
     | none, some .proved => IO.println s!"✓ {q.name} is proved"

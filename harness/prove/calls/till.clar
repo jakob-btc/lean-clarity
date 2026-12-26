@@ -1,0 +1,11 @@
+;; Another contract of the project. Anyone may tell it to raise the price in `shop`, which trusts it. It calls nothing from outside.
+(define-data-var opened uint u0)
+(define-map keys uint principal)
+(define-map spent principal uint)
+(define-public (open) (ok (var-set opened (+ (var-get opened) u1))))
+(define-public (raise) (contract-call? .shop raise))
+(define-public (take (n uint)) (begin (asserts! (is-none (map-get? keys n)) (err u1)) (ok (map-set keys n tx-sender))))
+(define-private (hand (n uint) (to principal)) (if (is-eq (some tx-sender) (map-get? keys n)) (begin (map-set keys n to) to) to))
+(define-public (hand-all (l (list 100 uint)) (to principal)) (ok (fold hand l to)))
+(define-private (add (n uint) (sum uint)) (begin (var-set opened (+ (var-get opened) n)) (+ sum n)))
+(define-public (open-many (l (list 100 uint))) (ok (fold add l u0)))

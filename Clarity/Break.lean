@@ -23,6 +23,9 @@ structure Broken where
   calls : List Call
   /-- The arguments for which the property isn't true then. -/
   args : List Value
+  /-- Who runs it, if it's a test, and the public function of the same contract in the place of `any-call`. -/
+  sender : Principal := .standard 0
+  any : Option (String × List Value) := none
 
 partial def literals (e : Expr) : List Value := (match e with | .lit v => [v] | _ => []) ++ (children e).flatMap literals
 
@@ -97,15 +100,32 @@ def setUp (w : World) : Option State := (inOrder w).foldlM (init := first) fun s
 def Property.fails (q : Property) (w : World) (args : List Value) (s : State) : Bool :=
   match callN w depth true ⟨users.headD (.standard 0), users.headD (.standard 0), users.headD (.standard 0)⟩ q.self q.called args s with | .ok v _ => v != .bool true | .stuck _ => false | _ => true
 
+/-- The start of a transaction. -/
+def fresh_ (s : State) (height : Nat) : State :=
+  { s with height, tenureHeight := height, burnHeight := 1000 + height, time := 1700000000 + 600 * height, moved := [], nftMoved := [], stxMoved := [], events := [] }
+
+/-- The height at which a test runs after these calls. -/
+def after_ (calls : List Call) : Nat := (calls.map (·.height)).foldl max 10 + 1
+
+/-- Does it break the property in this state? An error breaks a test. An abort may come from what it calls, so it says nothing. -/
+def Broken.shows (b : Broken) (w : World) (q : Property) (s : State) : Bool :=
+  if !q.isTest then q.fails w b.args s else
+    let w := match b.any with
+      | none => w
+      | some (f, args) => w.map fun c => if c.id ≠ q.self then c else { c with fns := c.fns.map fun (n, fd) =>
+          (n, if n = "any-call" then { fd with body := .seq (.call f (args.map .lit)) (.lit (.bool true)) } else fd) }
+    match callN w depth false ⟨b.sender, b.sender, q.self⟩ q.self q.called b.args (fresh_ s (after_ b.calls)) with
+    | .ok (.err _) _ => true
+    | _ => false
+
 /-- Make the call, if it succeeds. -/
 def Call.run (c : Call) (w : World) (s : State) : Option State :=
-  let s := { s with height := c.height, tenureHeight := c.height, burnHeight := 1000 + c.height, time := 1700000000 + 600 * c.height, moved := [], nftMoved := [], stxMoved := [], events := [] }
-  match transact w depth c.sender c.target c.fn c.args s with
+  match transact w depth c.sender c.target c.fn c.args (fresh_ s c.height) with
   | .ok (.ok _) s => some s
   | _ => none
 
 def stillBroken (w : World) (q : Property) (s : State) (b : Broken) : Bool := match b.calls.foldlM (fun s c => c.run w s) s with
-  | some s => q.fails w b.args s
+  | some s => b.shows w q s
   | none => false
 
 /-- Leave out the calls that aren't needed. -/
@@ -141,12 +161,19 @@ def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × 
         | some t => s := t; calls := calls ++ [c]; used := (.principal c.sender :: vs.flatMap parts_ ++ used).take 60
       for q in open_ do
         if found.any (·.1 = q.name) then continue
-        for _ in [0:if q.fn.types.isEmpty then 1 else 4] do
-          let (args, g') := (q.fn.types.mapM (o.value used)).run g
+        let own := if q.isTest && (w.contract q.self).any anyCall && 0 < asks q.fn.body then fns.filter (·.1 = q.self) else []
+        for _ in [0:if q.isTest then 6 else if q.fn.types.isEmpty then 1 else 4] do
+          let (b, g') := (do
+            let args ← q.fn.types.mapM (o.value used)
+            if !q.isTest then return { calls, args }
+            let used := args.flatMap parts_ ++ used
+            let any ← if own.isEmpty then pure none else do
+              let (_, n, ts) ← pick own
+              pure (some (n, ← ts.mapM (o.value used)))
+            return { calls, args, any, sender := ← pick (o.senders.filter (· matches .standard _)) } : R Broken).run g
           g := g'
-          if q.fails w args s then
-            let b := shorten w q s0 { calls, args }
-            found := (q.name, b) :: found
+          if b.shows w q s then
+            found := (q.name, shorten w q s0 b) :: found
             break
   return found
 

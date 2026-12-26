@@ -69,7 +69,9 @@ for (const a of answers.filter((a) => a.answer === "broken")) {
     sim.setEpoch("3.3");
     for (const c of contracts) {
       const [address, name] = c.name.includes(".") ? c.name.split(".") : [sim.deployer, c.name];
-      if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, c.src, { clarityVersion: c.version }, address);
+      // what `any-call` stands for
+      const src = a.test?.any && `${address}.${name}` === a.contract ? c.src.replace(/\(define-private\s+\(any-call\)\s+true\s*\)/, () => `(define-private (any-call) (is-ok ${a.test.any}))`) : c.src;
+      if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, src, { clarityVersion: c.version }, address);
     }
     // a contract that isn't in the project makes its calls as itself
     for (const who of new Set(a.calls.map((c) => c.sender).filter((s) => s.includes(".")))) {
@@ -87,11 +89,15 @@ for (const a of answers.filter((a) => a.answer === "broken")) {
       if (r.result.type !== "ok") throw new Error("a call fails");
     }
     let end;
-    try { end = show(sim.callReadOnlyFn(a.contract, a.property, a.args.map(parse), a.accounts[0]).result); } catch (e) {
+    if (a.test && sim.blockHeight < a.test.height - 1) sim.mineEmptyBlocks(a.test.height - 1 - sim.blockHeight);
+    try {
+      const args = a.args.map(parse);
+      end = show((a.test ? sim.callPrivateFn(a.contract, a.property, args, a.test.sender) : sim.callReadOnlyFn(a.contract, a.property, args, a.accounts[0])).result);
+    } catch (e) {
       if (!/runtime error|Runtime/i.test(String(e?.message ?? e))) throw e;
       end = "aborted";
     }
-    const agrees = end !== "true";
+    const agrees = a.test ? end.startsWith("(err") : end !== "true";
     if (!agrees) wrong++;
     log(`${agrees ? "broken on the VM, too" : "NOT BROKEN"}: ${a.property} is ${end} after ${steps.join(", ") || "deployment"}`);
   } catch (e) { wrong++; log(`NOT CONFIRMED: ${a.property}: ${String(e?.message ?? e).slice(0, 300)} after ${steps.join(", ")}`); }
