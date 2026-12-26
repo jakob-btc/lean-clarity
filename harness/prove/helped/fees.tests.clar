@@ -1,0 +1,6 @@
+(define-read-only (invariant-true-fee-limited) (<= (var-get fee) u100))
+(define-read-only (invariant-false-late-fee-limited) (<= (var-get late-fee) u100))
+(define-read-only (invariant-true-used-limited) (<= (var-get used) u500))
+(define-read-only (invariant-false-used-below) (< (var-get used) u500))
+(define-private (test-true-confirmed-fee-limited) (if (is-ok (confirm-fee)) (ok (asserts! (<= (var-get fee) u100) (err u9))) (ok false)))
+(define-private (test-false-confirmed-late-fee-limited) (if (is-ok (confirm-late-fee)) (ok (asserts! (<= (var-get late-fee) u100) (err u9))) (ok false)))

@@ -410,6 +410,8 @@ structure Known where
   cells : List Cell
   /-- `Property.needs` -/
   needs : List Principal
+  /-- Only a guess, which most often is wrong. The proof of another property doesn't look at it. -/
+  guess : Bool := false
 
 /-- For following one function. -/
 def budget : Nat := 100000
@@ -457,12 +459,13 @@ def possible (s : Setting) (there : List Principal) (q : Property) (facts : List
   let mut cells := (terms.filterMap readOf).map (·.1)
   let mut related : List Known := []
   let there := there ++ ((s.known.find? (·.q.name = q.name)).map (·.needs)).getD []
-  let usable := s.known.filter (·.needs.all there.contains)
+  let usable := s.known.filter fun k => k.needs.all there.contains && (!k.guess || k.q.name = q.name)
   for _ in usable do
     let new := usable.filter fun k => k.cells.any cells.contains && related.all (·.q.name ≠ k.q.name)
     if new.isEmpty then break
     related := related ++ new
     cells := (cells ++ new.flatMap (·.cells)).eraseDups
+  let effort := if (s.known.find? (·.q.name = q.name)).any (·.guess) then 300 else 1500
   -- often what it says of the storage before is enough, and fewer facts are quicker to look through
   let mut answer : Option (List Lit) := some []
   for group in [related.filter (·.q.name = q.name), related] do
@@ -481,7 +484,7 @@ def possible (s : Setting) (there : List Principal) (q : Property) (facts : List
           said := said ++ [t]
           around := subterms t around
           known := evaluated t known
-    answer := ((model (facts ++ said.map (·, true))).run 1500).1
+    answer := ((model (facts ++ said.map (·, true))).run effort).1
     if answer.isNone then break
   -- what is said of the arguments of other properties explains nothing
   if let some m := answer then
@@ -540,7 +543,8 @@ def settled (s : Setting) (there : List Principal) (during : Option Principal) (
     let mut fine := true
     for k in s.known do
       if let some m ← holds s there k.q { p with store := { p.store with log := rest } } before then
-        fine := false
+        -- nothing else relies on a guess, and this one is lost
+        if !k.guess then fine := false
         early := early ++ [(k.q, m)]
     if fine then
       before := before ++ [from_]
@@ -558,6 +562,12 @@ def outsiders (w : World) (who : List T := [sender, caller]) : List Fact := w.fl
 
 /-- A number may be signed after all. That it's an option instead of a response changes nothing: nobody has looked at what it is. -/
 def guessed (g : Progress) : Bool := g.gaps.contains "a value of an unknown type, which is taken to be an unsigned number"
+
+/-- Has nothing been written there that it reads? Then it holds if it did before. -/
+def Known.same (k : Known) (log : List Entry) : Bool := log.all fun
+  | .set c .. => !k.cells.contains c
+  | .blur _ cs => cs.all (!k.cells.contains ·)
+  | _ => false
 
 /-- Do the properties hold after each way that `f` can end, if they do before? Calls with more than `short` ways to end are parts. -/
 def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Verdict × Bool := Id.run do
@@ -579,7 +589,7 @@ def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Ve
       let (before, parts, early) ← settled s there x.during p [[]]
       out := { out with early := out.early ++ (early.filter fun (q, _) => out.early.all (·.1.name ≠ q.name)).map fun (q, m) => (q, s!"{name}, before a call or a loop in it", m), parts := out.parts ++ parts.filter fun y => !out.parts.contains y }
       for k in s.known do
-        if out.failed.any (·.1.name = k.q.name) then continue
+        if out.failed.any (·.1.name = k.q.name) || k.same p.store.log then continue
         if let some m ← holds s there k.q p before then out := { out with failed := out.failed ++ [(k.q, name, m)] }
     return (out, false)
   return (go.run { fuel := budget }).1
@@ -683,15 +693,16 @@ inductive Answer where
 def keepAll (s : Setting) (todo : List Part) (done : List Part := []) : Verdict × List Part := Id.run do
   let mut out : Verdict := {}
   let mut done := done
-  let mut todo := todo
+  let mut todo := todo.foldl (fun l x => if done.contains x || l.contains x then l else l ++ [x]) []
+  let before := done.length
   for _ in [0:400] do
-    match todo with
-    | [] => break
-    | x :: rest =>
-      todo := rest
-      if done.contains x then continue
-      done := x :: done
-      let v := keeps s x (match x.self with | .contract _ c => s!"{c}.{x.fn}" | _ => x.fn)
+    let now := todo.take (400 + before - done.length)
+    if now.isEmpty then break
+    done := now.reverse ++ done
+    todo := todo.filter (!done.contains ·)
+    -- each on its own thread
+    for v in now.map fun x => Task.spawn fun _ => keeps s x (match x.self with | .contract _ c => s!"{c}.{x.fn}" | _ => x.fn) do
+      let v := v.get
       out := { failed := out.failed ++ v.failed, early := out.early ++ v.early }
       todo := v.parts.foldl (fun l y => if done.contains y || l.contains y then l else l ++ [y]) todo
   if !todo.isEmpty then out := { failed := s.known.map (·.q, "too many functions", []) }
@@ -812,9 +823,9 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
   return (none, done)
 
 /-- All properties of these contracts, but those that are known to be `broken`, which would only stand in the way. -/
-def prove (w : World) (broken : List String := []) : List (Property × Answer) := Id.run do
+def prove (w : World) (broken : List String := []) (guess : Property → Bool := fun _ => false) : List (Property × Answer) := Id.run do
   let (tests, states) := ((properties w).filter fun q => !broken.contains q.name).partition (·.isTest)
-  let all := states.map fun q => (q, about w q)
+  let all := states.map fun q => (q, (about w q).map ({ · with guess := guess q }))
   let mut answers : List (Property × Answer) := all.filterMap fun (q, k) => if k.isNone then some (q, .open_ "the property itself, which isn't followed to its end" []) else none
   let mut known := all.filterMap (·.2)
   let start (l : List Known) (answers : List (Property × Answer)) (v : Verdict) : List Known × List (Property × Answer) :=
@@ -838,8 +849,11 @@ def prove (w : World) (broken : List String := []) : List (Property × Answer) :
     out := { failed := out.failed ++ v.failed, early := out.early ++ v.early }
     kept := (s, seen)
     if out.failed.isEmpty then break
-    if !out.early.isEmpty then out := { failed := out.early }
+    let isGuess (f : Property × String × List Lit) := known.any fun k => k.guess && k.q.name = f.1.name
+    out := if out.early.all isGuess then { failed := out.failed ++ out.early } else { failed := out.early }
     (known, answers) := start known answers out
+    -- nothing else relied on those
+    if out.failed.all isGuess then break
   let mut out := all.map fun (q, _) => (q, ((answers.find? (·.1.name = q.name)).map (·.2)).getD .proved)
   -- those that are left hold whenever a call starts
   let s := { kept.1 with known }

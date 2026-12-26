@@ -1,0 +1,6 @@
+(define-read-only (invariant-true-one-id-per-name (a uint) (b uint))
+  (or (is-eq a b) (is-none (map-get? names a)) (is-none (map-get? names b)) (not (is-eq (map-get? names a) (map-get? names b)))))
+(define-read-only (invariant-true-newest-is-free (name (string-ascii 8)))
+  (or (> (var-get last) u1000000) (not (is-eq (map-get? ids name) (some (+ (var-get last) u1))))))
+(define-read-only (invariant-false-one-note-each (a uint) (b uint))
+  (or (is-eq a b) (is-none (map-get? notes a)) (is-none (map-get? notes b)) (not (is-eq (map-get? notes a) (map-get? notes b)))))

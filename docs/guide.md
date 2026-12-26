@@ -128,6 +128,17 @@ There are three answers:
 - **Don't know:** neither worked. It names the function for which the proof failed, and the case. It also lists the contracts that the project
   lacks. Adding them can help.
 
+A property may be true and still not follow from itself: that a fee stays below its limit also needs that nobody can ask for a higher one.
+`clarity prove` then looks for such helper properties by itself, and shows those that it needed. They are proved as well:
+
+```text
+✓ invariant-fee-limited is proved, with the help of
+    (match (map-get? requests "fee") value-1 (match (get value value-1) value-2 (<= value-2 u100) true) true)
+```
+
+Names that start with `any-` stand for any value. The search ends after two minutes. If it finds nothing, you can write a
+helper yourself, as another `invariant-`.
+
 "Proved" is weaker here than for a Lean theorem: the program that finds the proof isn't itself proven, and it
 [takes some things for granted](model.md#what-clarity-prove-takes-for-granted). A property about the sum of a map, such as "the vault can pay everyone",
 can't be written this way. With several properties, each may rely on the others that are proved.
@@ -152,8 +163,8 @@ What a call does, or who can do something, takes a private function whose name s
 ```
 
 `any-call` stands for a call of any public function of the project, with any arguments, by whoever runs the test. Define it exactly as
-above and use it once, in the test itself, not inside `as-contract` or
-`restrict-assets?`. Rendezvous has nothing like it, and would only see that nothing happens.
+above and use it once, in the test itself, not inside `as-contract` or `restrict-assets?`. Rendezvous has nothing like it, and would only
+see that nothing happens.
 
 - **Proved:** no one can make the test fail, whatever its arguments, from any state that the proved `invariant-` properties allow. If "don't
   know" names a state that can't come about, write an `invariant-` that says so.
