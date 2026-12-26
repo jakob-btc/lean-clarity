@@ -9,7 +9,7 @@ Tests try some inputs. A proof covers all of them: every amount, every caller, a
 contract breaks a proved property, the build fails.
 
 - **Parser and interpreter** for Clarity 1 to 7, with every built-in function.
-- **Answers without writing proofs**: `lake exe clarity check Clarinet.toml` says who can call each public function of your project,
+- **Answers without writing proofs**: `clarity check Clarinet.toml` says who can call each public function of your project,
   whose money it can move and what it can change, and [where to look first](docs/guide.md#look-at-your-contracts-first).
 - **Two experimental commands**, also without writing proofs: `clarity explore` lists [every way a function can
   end](docs/guide.md#see-every-way-a-function-can-end), and `clarity prove` tries to [prove or break a property written in
@@ -54,14 +54,15 @@ theorem, `always_solvent`, shows that a solvent bank stays solvent after any cal
 
 ## Get started
 
-To try it here, with Docker and Python 3:
+On Mac or Linux, in the folder of a Clarinet project:
 
 ```bash
-git clone https://github.com/jakob-btc/lean-clarity && cd lean-clarity
-scripts/check.sh
+curl -fsSL "https://github.com/jakob-btc/lean-clarity/releases/latest/download/clarity-$(uname -s)-$(uname -m).tar.gz" | tar xz clarity
+./clarity check Clarinet.toml
 ```
 
-To use it for your own contracts, [install Lean](https://lean-lang.org/install/) and follow the [guide](docs/guide.md).
+There is also a [GitHub Action](docs/guide.md#install). To write proofs, [install Lean](https://lean-lang.org/install/) and follow the
+[guide](docs/guide.md). To check this repository's own proofs, with Docker and Python 3, clone it and run `scripts/check.sh`.
 
 ## Documentation
 

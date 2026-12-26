@@ -2,13 +2,34 @@
 
 How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples/Bank.lean) is the best place to see it done.
 
+## Install
+
+For Mac and Linux, this puts the program `clarity` into the current folder. It needs nothing else, not even Lean:
+
+```bash
+curl -fsSL "https://github.com/jakob-btc/lean-clarity/releases/latest/download/clarity-$(uname -s)-$(uname -m).tar.gz" | tar xz clarity
+```
+
+Move it to a folder on your `PATH`, or run it as `./clarity`. You need Lean only to [write proofs](#set-up) and to [have Lean check an
+answer](#have-lean-check-the-answer).
+
+On GitHub, a workflow can run it on every change. The step fails if a property is broken or a contract can't be used, but not if the answer is
+"don't know":
+
+```yaml
+steps:
+  - uses: actions/checkout@v7
+  - uses: jakob-btc/lean-clarity@v0.4.0
+    with: { run: prove Clarinet.toml }
+```
+
 ## Look at your contracts first
 
 This needs no proofs. It says which contracts of a Clarinet project the model can run, and answers these questions about each public
 function:
 
 ```bash
-lake exe clarity check Clarinet.toml
+clarity check Clarinet.toml
 ```
 
 ```text
@@ -55,7 +76,7 @@ runs it in Docker, for files inside the clone.
 **Experimental.** This also needs no proofs. It runs a function on unknown inputs and lists its results:
 
 ```bash
-lake exe clarity explore --function bank.withdraw Clarinet.toml
+clarity explore --function bank.withdraw Clarinet.toml
 ```
 
 ```text
@@ -108,7 +129,7 @@ always return `true`, whatever its arguments. Put it in the contract, or beside 
 ```
 
 ```bash
-lake exe clarity prove Clarinet.toml
+clarity prove Clarinet.toml
 ```
 
 ```text
@@ -169,7 +190,7 @@ properties yet.
 
 ### Have Lean check the answer
 
-With `--proof` and a folder, `clarity prove` writes a Lean proof for the properties that it proved, and Lean checks it:
+With `--proof` and a folder, `clarity prove` writes a Lean proof for the properties that it proved, and Lean checks it. This runs in a [project with Lean](#set-up):
 
 ```bash
 lake exe clarity prove --proof proofs Clarinet.toml
