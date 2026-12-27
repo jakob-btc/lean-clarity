@@ -82,8 +82,9 @@ async function check(a, totals = {}) {
       sim.deployContract(name, a.calls.map((c, i) => (c.sender === who ? `(define-public (go-${i}) (as-contract (contract-call? '${c.contract} ${c.fn} ${c.args.join(" ")})))` : "")).join("\n"), { clarityVersion: 3 }, address);
     }
     sim.setEpoch("4.1");
-    // as in the model: the accounts have STX, and the first one asks
-    for (const who of a.accounts) sim.transferSTX(1000000000000n, who, sim.deployer);
+    // as in the model: all who call have STX, and the first one asks
+    const people = [...a.accounts, ...a.calls.map((c) => c.sender), ...(a.test ? [a.test.sender] : [])].filter((s) => !s.includes("."));
+    for (const who of new Set(people)) sim.transferSTX(1000000000000n, who, sim.deployer);
     const [some] = sim.getAccounts().values();
     for (const [i, c] of a.calls.entries()) {
       if (sim.blockHeight < c.height - 1) sim.mineEmptyBlocks(c.height - 1 - sim.blockHeight);
