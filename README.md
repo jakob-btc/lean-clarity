@@ -19,7 +19,7 @@ contract breaks a proved property, the build fails.
 - **Tested against the official VM.** Thousands of calls, to hand-written and to randomly generated contracts, are recorded with the
   Clarinet SDK, replayed in Lean, and must match.
 
-> **Status: 0.3.** That the model matches the VM is tested, not proved. Read [what you have to
+> **Status: 0.4.** That the model matches the VM is tested, not proved. Read [what you have to
 > trust](docs/model.md#what-you-have-to-trust) and the [known differences](docs/model.md#known-differences-from-the-vm) before you
 > rely on a result.
 
