@@ -121,6 +121,7 @@ partial def expr (y : Names) : Expr → String
   | .var n => n
   | .op o es => if bare o then " ".intercalate (op y y.self o) else paren (op y y.self o ++ es.map (expr y))
   | .tuple ns es => s!"\{{", ".intercalate ((ns.zip es).map fun (n, e) => s!"{n}: {expr y e}")}}"
+  | .call f es => paren (f :: es.map (expr y))
   | .ite a b c => paren ["if", expr y a, expr y b, expr y c]
   | .matchOpt o n a b => paren ["match", expr y o, n, expr y a, expr y b]
   | e => reprStr e

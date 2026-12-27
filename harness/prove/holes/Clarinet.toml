@@ -1,0 +1,11 @@
+[contracts.seeded]
+path = "seeded.clar"
+clarity_version = 3
+
+[contracts.long]
+path = "long.clar"
+clarity_version = 3
+
+[contracts.many]
+path = "many.clar"
+clarity_version = 3

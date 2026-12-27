@@ -256,6 +256,8 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
   let mut hs : List Prove.Helper := []
   -- to Lean, a `sum-of-` is what the source says
   for h in helpers do unless Prove.asksSum world h.self h.fn.body || hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
+  let names := world.map (·.id.text.toLower)
+  if names.eraseDups.length < names.length then return .error "the names of two contracts differ only in upper and lower case"
   let mut files : List Write.File := []
   let mut again : World := []
   for c in Prove.inOrder world do
@@ -303,11 +305,15 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
     left := (ps ++ ds).filter (!bad.contains ·.2) |>.map (·.1)
   return .ok []
 
-/-- Exits with 1 if a property is broken, and with 0 if there are only some that it doesn't know about. -/
+def isCalled (q : Prove.Property) (f : String) : Bool := f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}"
+
+/-- Exits with 1 if a property is broken or can't be asked about, or if Lean can't be asked as it should, and with 0 if there are only some that it doesn't know about. -/
 def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principal × Nat × String) := []) : IO UInt32 := do
   if let some dir := o.proof then if let some e ← clear dir then IO.eprintln e; return 2
   let all := Prove.properties world
   if all.isEmpty then IO.eprintln "no properties found"; return 2
+  if let some f := o.only.find? fun f => !all.any (isCalled · f) then IO.eprintln s!"no such property: {f}"; return 2
+  if let some c := Prove.cannotDeploy world then IO.eprintln s!"{c.text} can't be deployed: that fails in the model, so there is nothing to say about its properties"; return 1
   -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
   let first := Prove.search world all 1 (o.runs.getD 500)
   let told : List (Prove.Property × Prove.Answer) := Prove.prove world (if o.runs.isSome then [] else first.map (·.1))
@@ -326,7 +332,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let text (v : Value) : String := Show.value names v
   let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
-  let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any fun f => f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}")
+  let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
   let checked : Option Confirmed ← match o.proof with
     | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
@@ -352,7 +358,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
     | some b, _ =>
       IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
       for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
-      if b.returns world then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
+      if b.returns world q then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
       for (x, all) in b.sums world q do IO.println s!"    where ({x.name}) adds up {if all.isEmpty then "nothing" else ", ".intercalate ((all.take 12).map fun args => Show.paren (x.called :: args.map text))}{if 12 < all.length then " and others" else ""}"
     | none, some .proved =>
       let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
@@ -370,7 +376,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   if !o.json && proved.any (!confirmed ·) then
     IO.println s!"{if checked.isSome && proved.any confirmed then "The others are proved" else "Proved"} by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
-  let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty then 1 else 0
+  let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty || checked matches some (.error _) then 1 else 0
   -- some may still be looking
   if late then (← IO.getStdout).flush; IO.Process.exit code
   return code.toUInt32
@@ -391,22 +397,29 @@ def main (args : List String) : IO UInt32 := do
     | none => kept := kept ++ [s]
     -- the project's own copy counts, and one download is enough
     | some t => unless s.needed do return ← fail s!"{fullName s} is given twice: {t.path} and {s.path}"
+  if o.prove && !o.only.isEmpty && o.proof.isNone then return ← fail "for prove, --function only says what --proof is about"
   let mut loaded : List (Source × Except String Contract) := []
   for s in kept do
     let src ← try IO.FS.readFile s.path catch e => return ← fail e.toString
     -- the properties are beside the contract, and become a part of it
     let beside : System.FilePath := (s.path.dropEnd 5).toString ++ ".tests.clar"
     let tests ← if o.prove && (← beside.pathExists) then IO.FS.readFile beside else pure ""
-    let result := do
+    -- what looks like a property and isn't one
+    let odd (all c : Contract) : List String := all.fns.filterMap fun (f, fd) =>
+      if f.startsWith "invariant-" && fd.kind != .readOnly then some s!"{f} of {beside} isn't looked at: it has to be read-only"
+      else if f.startsWith "test-" && fd.kind != .priv && (lookup c.fns f).isNone then some s!"{f} of {beside} isn't looked at: it has to be private"
+      else none
+    let result : Except String (Contract × List String) := do
       let some v := s.version <|> o.version | throw "which Clarity version? Give clarity_version in Clarinet.toml, or --clarity"
       let id ← Parse.contractId (fullName s)
       let c ← Parse.contract id v src
-      if tests.isEmpty then return c
+      if tests.isEmpty then return (c, odd c c)
       -- public functions for tests aren't deployed
       let all ← Parse.contract id v (src ++ "\n" ++ tests)
       if (all.init.drop c.init.length).any fun (n, e) => n.isNone || !(e.writes id).isEmpty || !(e.calls [] id).isEmpty || !(Prove.named c [e]).isEmpty then throw s!"{beside} runs code when it is deployed, but it never is"
-      return { all with fns := all.fns.filter fun (f, fd) => fd.kind != .pub || (lookup c.fns f).isSome }
-    loaded := loaded ++ [({ s with version := s.version <|> o.version }, result)]
+      return ({ all with fns := all.fns.filter fun (f, fd) => fd.kind != .pub || (lookup c.fns f).isSome }, odd all c)
+    if o.prove && !s.needed then if let .ok (_, l) := result then for m in l do IO.eprintln m
+    loaded := loaded ++ [({ s with version := s.version <|> o.version }, result.map (·.1))]
   let world := loaded.filterMap (·.2.toOption)
   let results := loaded.map fun (s, r) => (s, do let c ← r; c.check world; return c)
   if o.lean then

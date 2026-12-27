@@ -83,7 +83,7 @@ async function check(a, totals = {}) {
     }
     sim.setEpoch("4.1");
     // as in the model: the accounts have STX, and the first one asks
-    for (const who of a.accounts) sim.transferSTX(1000000n, who, sim.deployer);
+    for (const who of a.accounts) sim.transferSTX(1000000000000n, who, sim.deployer);
     const [some] = sim.getAccounts().values();
     for (const [i, c] of a.calls.entries()) {
       if (sim.blockHeight < c.height - 1) sim.mineEmptyBlocks(c.height - 1 - sim.blockHeight);

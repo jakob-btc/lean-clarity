@@ -9,7 +9,7 @@ rm -rf "$at"; mkdir -p "$at"
 scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   clarity() { lake env .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
   jobs=()
-  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do
+  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking; do
     out=$at/$(basename $d); mkdir -p $out
     # Lean gives up on `alone`, but only after five minutes
     proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof=()
@@ -24,6 +24,11 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   # as text, for a contract of Clarity 2 whose tests have a public function that would break the property, with a helper about the block height
   lake env .lake/build/bin/clarity prove --proof $at/old --function invariant-true-started harness/prove/old/Clarinet.toml > $at/old.txt || true
   grep -q "invariant-true-started is proved, and Lean confirms it, with the help of" $at/old.txt || { cat $at/old.txt; exit 1; }
+  # what it says about a project that can never be deployed, and about what it leaves out
+  code=0; lake env .lake/build/bin/clarity prove harness/prove/holes/dead/Clarinet.toml > $at/dead.txt 2>&1 || code=$?
+  [ $code = 1 ] && grep -q "dead can.t be deployed" $at/dead.txt && ! grep -q "✓" $at/dead.txt || { cat $at/dead.txt; exit 1; }
+  lake env .lake/build/bin/clarity prove harness/prove/old/Clarinet.toml 2>&1 | grep -q "^test-set of .* isn.t looked at" || exit 1
+  if lake env .lake/build/bin/clarity prove --proof $at/typo --function invariant-tpyo harness/prove/old/Clarinet.toml > /dev/null 2>&1; then echo "a property that does not exist is fine"; exit 1; fi
   mkdir -p $at/mine; echo mine > $at/mine/a.clar
   if lake env .lake/build/bin/clarity prove --proof $at/mine harness/prove/old/Clarinet.toml 2> /dev/null > /dev/null; then echo "--proof writes into any folder"; exit 1; fi
   [ "$(ls $at/mine)" = a.clar ] || exit 1
@@ -33,7 +38,7 @@ python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
 for name, least in (("answers", {"proved": 56, "broken": 79}), ("all", {})):
-    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped", "sums") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
+    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped", "sums", "holes", "lacking") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
     if name == "answers":
@@ -48,6 +53,6 @@ for name, least in (("answers", {"proved": 56, "broken": 79}), ("all", {})):
         if count[a] < n: print(f"fewer than {n} are {a}"); bad = 1
 sys.exit(bad)
 PY
-for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do
+for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking; do
   scripts/node.sh node harness/prove.mjs harness/$d "$at/$(basename $d)/answers.json"
 done

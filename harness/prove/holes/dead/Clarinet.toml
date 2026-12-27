@@ -1,0 +1,3 @@
+[contracts.dead]
+path = "dead.clar"
+clarity_version = 3

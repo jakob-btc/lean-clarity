@@ -140,10 +140,10 @@ def shapes (c : Contract) (cells : List Cell) (sums : List Sum := []) : List Hel
 
 /-- What these properties are about, and what is written along with it. -/
 def around (w : World) (qs : List Property) : List Cell :=
-  let cells := (qs.flatMap (·.sums.flatMap (·.cells)) ++ qs.flatMap fun q => (reached w 2000 [(q.self, q.called)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD []).eraseDups
+  let cells := (qs.flatMap (·.sums.flatMap (·.cells)) ++ qs.flatMap fun q => (reached w everyCall [(q.self, q.called)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD []).eraseDups
   let more := w.flatMap fun c => c.fns.flatMap fun (n, f) =>
     let ws := loopCells w c.id n
-    if f.kind = .pub && ws.any cells.contains then ws ++ (reached w 2000 [(c.id, n)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD [] else []
+    if f.kind = .pub && ws.any cells.contains then ws ++ (reached w everyCall [(c.id, n)] []).flatMap fun (p, f) => ((w.find p f).map fun fd => touches p fd.body).getD [] else []
   (cells ++ more).eraseDups
 
 /-- The fewest of `hs` with which `enough` holds, given that it does with all of them. -/

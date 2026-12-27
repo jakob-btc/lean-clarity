@@ -334,7 +334,7 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
   let unknowns := (fd.params.zip fd.types).map fun (n, t) => app (.input s!"{name} {n}") [] (some (match t with | .trait _ => .principal | t => t))
   let run (log : List Entry) := (Explore.run { w, self := p, sender, caller, env := fd.params.zip unknowns } fd.body { store := { log } }).run { fuel := budget }
   let (ends, g) := run []
-  if (reached w 2000 [(p, called)] []).any fun (q, n) => likeSum w q n then throw s!"{called} may not use a sum itself"
+  if (reached w everyCall [(p, called)] []).any fun (q, n) => likeSum w q n then throw s!"{called} may not use a sum itself"
   if ends.any (!·.1.store.log.isEmpty) then throw s!"{called} may not change anything"
   if g.cut || !g.gaps.isEmpty || !g.steps.isEmpty || !g.long.isEmpty then throw s!"{called} can't be followed"
   if ends.any (·.2 matches .abort _) then throw s!"{called} may abort"
@@ -364,11 +364,11 @@ def Sum.of (w : World) (p : Principal) (name : String) : Except String Sum := do
 
 /-- The sums that a function may ask for. -/
 def sumsIn (w : World) (p : Principal) (f : String) : List (Except String Sum) :=
-  (reached w 2000 [(p, f)] []).filterMap fun (q, n) =>
+  (reached w everyCall [(p, f)] []).filterMap fun (q, n) =>
     if likeSum w q n then some (Sum.of w q n) else none
 
 /-- Does this code ask for a sum? -/
-def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w 2000 (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)
+def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w everyCall (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)
 
 def properties (w : World) : List Property :=
   -- most projects have none
@@ -676,7 +676,7 @@ def keepsWith (s : Setting) (x : Part) (name : String) (short : Option Nat) : Ve
 /-- A function that writes nothing that the properties are about, in all that it runs here, can only change it through a contract that isn't
 here and that calls back. These are its calls: each public function, for whom that contract was called. `none` if it does write there. -/
 def untouched (s : Setting) (x : Part) : Option (List Part) := do
-  let fns := reached s.w 2000 [(x.self, x.fn)] []
+  let fns := reached s.w everyCall [(x.self, x.fn)] []
   let bodies := fns.filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, fd.body)
   -- none was left out
   guard (bodies.all fun (p, e) => (e.calls s.w p).all fns.contains)
@@ -720,31 +720,38 @@ def later (s : Setting) : Verdict := Id.run do
     return out
   return (go.run { fuel := budget }).1
 
+/-- The ways in which the deployment of `c` can succeed. -/
+def deployment (w : World) (c : Contract) : M (List Path) := do
+  let who := lit (.principal (.standard (principalCode c.id)))
+  let mut ps : List Path := [{ store := { log := [.start c.id] } }]
+  for (n, e) in c.init do
+    let mut next : List Path := []
+    for p in ps do
+      for (q, e) in ← run { w, self := c.id, sender := who, caller := who } e p do
+        if let .val t := e then next := next ++ [match n with | some n => q.write (.var c.id n) none t | none => q]
+    ps := next
+  return ps
+
 /-- Do they hold once `c` is deployed? Nobody can call it before, so its own storage is as it left it. Its properties, and those
 of others that need it, have to follow from that alone. Those that may hold already have to be kept, as by a call. -/
 def deployed (s : Setting) (c : Contract) : Verdict := Id.run do
-  let who := lit (.principal (.standard (principalCode c.id)))
   -- but not those of contracts that can only be deployed later
   let mine := s.known.filter fun k => k.needs.contains c.id && (k.q.self = c.id || !(s.below k.q.self).contains c.id)
   let s := { s with known := s.known.filter (!·.needs.contains c.id) }
   let there := (s.below c.id).filter (· ≠ c.id)
   let name := match c.id with | .contract _ n => s!"the deployment of {n}" | _ => "deployment"
   let go : M Verdict := do
-    let mut ps : List Path := [{ store := { log := [.start c.id] } }]
-    for (n, e) in c.init do
-      let mut next : List Path := []
-      for p in ps do
-        for (q, e) in ← run { w := s.w, self := c.id, sender := who, caller := who } e p do
-          if let .val t := e then next := next ++ [match n with | some n => q.write (.var c.id n) none t | none => q]
-      ps := next
+    let ps ← deployment s.w c
     if (← get).cut || guessed (← get) then return { failed := (mine ++ s.known).map (·.q, s!"{name}, which isn't followed to its end", []) }
     let mut out : Verdict := {}
     for p in ps do
       let own : Entry → Bool | .set d .. => owner? d = some c.id | .start _ => true | _ => false
       let log := p.store.log
+      -- a loop that isn't followed may have changed its own storage, too, and then the order counts
+      let mixed := log.any fun | .blur _ cs => cs.any (owner? · = some c.id) | _ => false
       for k in mine do
         if out.failed.any (·.1.name = k.q.name) then continue
-        let p := { p with store := { p.store with log := log.filter own ++ log.filter (!own ·) } }
+        let p := { p with store := { p.store with log := if mixed then log else log.filter own ++ log.filter (!own ·) } }
         if let some m ← holds { s with known := [] } [] k.q p [] then out := { out with failed := out.failed ++ [(k.q, name, m)] }
       if log.all own then continue
       let (before, parts, early) ← settled s there c.id p [[]]
@@ -760,7 +767,8 @@ def about (w : World) (q : Property) : Option Known := Id.run do
   if q.noSum.isSome then return none
   let (t, g) := (q.formula w q.unknowns []).run { fuel := budget }
   let some t := t | return none
-  if guessed g then return none
+  -- what a value that is too long relies on can't be seen
+  if guessed g || !g.long.isEmpty then return none
   let reads := (subterms t).filterMap readOf
   return some { q, reads := reads.filterMap fun (c, k) => k.map (c, ·), cells := ((subterms t).flatMap readCells).eraseDups, needs := q.needs w }
 
@@ -812,6 +820,8 @@ partial def asks (e : Expr) : Nat := (if e matches .call "any-call" _ then 1 els
 partial def asksAs (e : Expr) : Bool := match e with
   | .asContract .. | .asSelf _ | .restrict .. => 0 < asks e
   | _ => (children e).any asksAs
+
+partial def callsTrait (e : Expr) : Bool := e matches .callTrait .. || (children e).any callsTrait
 
 /-- That the test passes if `any-call` turns the storage `log` into `log'`. -/
 def Property.relates (q : Property) (w : World) (log log' : List Entry) : M (Option T) := do
@@ -877,14 +887,16 @@ def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any
 /-- Can the test fail? Then for which function in the place of `any-call`, and when. -/
 def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) : Option (String × List Lit) × List Part := Id.run do
   let some c := s.w.contract q.self | return (some ("the test itself", []), done)
-  let bodies := (reached s.w 2000 [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
+  let bodies := (reached s.w everyCall [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
   let n := asks q.fn.body
   if !q.sums.isEmpty || q.noSum.isSome then return (some ("the test itself, since only an invariant- can use a sum-of-", []), done)
   if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
   if asksAs q.fn.body then return (some ("the test itself, which may not use any-call in as-contract or restrict-assets?", []), done)
   if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
   let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
-  let matter := all.filter fun x =>
+  -- a contract that isn't here may look at anything
+  let far := bodies.any fun (p, _, fd) => callsTrait fd.body || (fd.body.calls s.w p).any fun (q, f) => (s.w.find q f).isNone
+  let matter := if far then all else all.filter fun x =>
     -- it can't change what the test looks at, so that is as if nothing had happened
     let writes := loopCells s.w x.self x.fn
     !(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)

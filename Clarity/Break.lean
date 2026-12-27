@@ -133,12 +133,23 @@ def first : State := { var _ _ := none, map _ _ _ := none, ft _ _ _ := 0, supply
 /-- The contracts, each after those that it needs. -/
 def inOrder (w : World) : World := (w.map fun c => (c, (below w c.id).length)).mergeSort (·.2 ≤ ·.2) |>.map (·.1)
 
-/-- The state after deployment. What depends on a contract that isn't
-here is left out; if that matters, the calls fail here or on the VM. -/
-def setUp (w : World) : Option State := (inOrder w).foldlM (init := first) fun s c => match deploy w depth c s with
-  | .ok _ s => some s
-  | .stuck _ => some <| c.init.foldl (init := s) fun s i => match deploy w depth { c with init := [i] } s with | .ok _ s => s | _ => s
-  | _ => none
+/-- The state after deployment, or the contract that can't be deployed. What asks a contract that isn't here is left out, if it changes
+nothing itself; otherwise there is no telling. -/
+def deployAll_ (w : World) : Except (Option Principal) State := (inOrder w).foldlM (init := first) fun s c => match deploy w depth c s with
+  | .ok _ s => .ok s
+  | .stuck _ => c.init.foldlM (init := s) fun s (n, e) => match deploy w depth { c with init := [(n, e)] } s with
+    | .ok _ s => .ok s
+    | _ => if (e.writes c.id ++ (e.calls w c.id).flatMap fun (p, f) => Explore.loopCells w p f).isEmpty then .ok s else .error none
+  | _ => .error (some c.id)
+
+def setUp (w : World) : Option State := (deployAll_ w).toOption
+
+/-- A contract whose deployment fails, in the model or in every way that can be followed. Then there is no state to say something about,
+and every property would hold. -/
+def cannotDeploy (w : World) : Option Principal :=
+  match deployAll_ w with
+  | .error (some c) => some c
+  | _ => (w.find? fun c => let (ps, g) := (deployment w c).run { fuel := budget }; ps.isEmpty && !g.cut).map (·.id)
 
 def asking : Ctx := let u := users.headD (.standard 0); ⟨u, u, u⟩
 
@@ -186,8 +197,10 @@ def shorten (w : World) (q : Property) (s : State) (b : Broken) : Broken := (Lis
   if stillBroken w q s less then less else b
 
 /-- Can one of the calls come back to a function that is still running? The VM refuses that, and the model doesn't. -/
-def Broken.returns (b : Broken) (w : World) : Bool := b.calls.any fun c =>
-  (reached w 1000 [(c.target, c.fn)] []).any fun (p, f) => (w.find p f).any fun fd => (reached w 1000 (fd.body.calls w p) []).contains (p, f)
+def Broken.returns (b : Broken) (w : World) (q : Property) : Bool :=
+  let own := if q.isTest then q.called :: (b.any.map (·.1)).toList else []
+  let run : List Fn := b.calls.map (fun c => (c.target, c.fn)) ++ own.map (q.self, ·)
+  (reached w everyCall run []).any fun (p, f) => (w.find p f).any fun fd => (reached w everyCall (fd.body.calls w p) []).contains (p, f)
 
 /-- The sums that a property uses, and the arguments that count for them, once it is broken. -/
 def Broken.sums (b : Broken) (w : World) (q : Property) : List (Explore.Sum × List (List Value)) := Id.run do

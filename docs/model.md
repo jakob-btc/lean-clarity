@@ -93,7 +93,10 @@ In a second trial, others wrote 64 properties without knowing the tool: 40 for t
 It now proves 24 and breaks 12. For 24 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
 The tool was improved after the first run, which answered 26 of them, so expect less on your own contracts.
 
-Of the 41 properties that it proved in these two trials, Lean [confirms](guide.md#have-lean-check-the-answer) 37. The other four are in
+A third trial took twelve other projects and 64 new properties, among them sums and tests, and was run once, without improving the tool for it:
+it proved 19 and broke 7. For 34 it didn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
+
+Of the 41 properties that it proved in the first two trials, Lean [confirms](guide.md#have-lean-check-the-answer) 37. The other four are in
 two projects: one is too large, and the other can't be deployed in the model without a contract of the chain itself.
 
 ## What `clarity prove` takes for granted

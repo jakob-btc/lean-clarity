@@ -189,6 +189,12 @@ A property without "Lean confirms it" is proved as before, but Lean couldn't fol
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
 confirmation. Properties that start with `test-`, and those about sums, aren't written for Lean yet.
 
+### In CI
+
+`clarity prove` exits with 0 if nothing is broken, also when it doesn't know. It exits with 1 if a property is broken, a contract can't be
+used or deployed, or Lean can't be asked with `--proof`, and with 2 if there is nothing to ask or an option is wrong. Functions
+that look like properties and aren't, such as a public `test-` function, are named and not looked at.
+
 Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It
 leaves out the others that they may rely on, so name those, too.
 

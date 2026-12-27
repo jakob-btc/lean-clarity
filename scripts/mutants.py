@@ -275,8 +275,11 @@ PROVING = [
     ("sums: no two entries are more than a number", "(.op .le [at_ second, .op .sub [.call s.name [], at_ first]])", "(.op .le [.op .add [at_ first, at_ second], .call s.name []])", "def lawsOf"),
     ("sums: the function for one entry may write", "if ends.any (!·.1.store.log.isEmpty) then", "if false then", "def Sum.of"),
     ("sums: some keys belong to no arguments", "!= fd.types.map some then", "!= fd.types.map some && false then", "def Sum.of"),
-    ("sums: a sum of sums is zero", "if (reached w 2000 [(p, called)] []).any", "if false && (reached w 2000 [(p, called)] []).any", "def Sum.of"),
+    ("sums: a sum of sums is zero", "if (reached w everyCall [(p, called)] []).any", "if false && (reached w everyCall [(p, called)] []).any", "def Sum.of"),
     ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testFails"),
+    ("prove: a loop at deployment comes before all else", "if mixed then log else", "if false then log else", "def deployed"),
+    ("prove: a value that is too long relies on nothing", " || !g.long.isEmpty then return none", " then return none", "def about"),
+    ("tests: a contract that isn't here looks at nothing", "if far then all else", "if false then all else", "def testFails"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
@@ -306,7 +309,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
         elif kind == "prove":
-            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
+            cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
             cmd = "lake build replay >/dev/null && ls harness/out/*.json | xargs -P 4 -n 2 .lake/build/bin/replay"
         r = subprocess.run([repo / "scripts/lean.sh", "bash", "-c", cmd], capture_output=True, text=True, timeout=600,

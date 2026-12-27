@@ -52,7 +52,8 @@ jobs:
           echo "$PWD/bin" >> "$GITHUB_PATH"
           [ "$(bin/clarity --version)" = "$(sed -n 's/^version = "\(.*\)"/\1/p' lakefile.toml)" ]
           # it must also say no: this example has properties that are false
-          code=0; bin/clarity prove harness/prove/Clarinet.toml || code=$?; [ $code = 1 ]
+          code=0; bin/clarity prove harness/prove/Clarinet.toml > said.txt || code=$?; cat said.txt
+          [ $code = 1 ] && grep -q "^✓ .*-true-" said.txt && grep -q "^✗ .*-false-" said.txt
       - uses: ./
         with: { run: "check --clarity 4 Examples/coin.clar Examples/bank.clar" }
   publish:

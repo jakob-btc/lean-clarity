@@ -1,0 +1,11 @@
+[contracts.lacking]
+path = "lacking.clar"
+clarity_version = 3
+
+[contracts.token]
+path = "token.clar"
+clarity_version = 3
+
+[contracts.shop]
+path = "shop.clar"
+clarity_version = 3

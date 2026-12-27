@@ -988,7 +988,7 @@ where
 
 /-- What `cells` a private function can change, for a loop that isn't followed. -/
 def loopCells (w : World) (p : Principal) (f : String) : List Cell :=
-  ((reached w 2000 [(p, f)] []).flatMap fun (p, f) => match w.find p f with
+  ((reached w everyCall [(p, f)] []).flatMap fun (p, f) => match w.find p f with
     | none => []
     | some fd => fd.body.writes p).eraseDups
 

@@ -154,6 +154,9 @@ def callsAll (w : World) (self : Principal) : List Expr → List Fn
   | e :: es => e.calls w self ++ callsAll w self es
 end
 
+/-- More calls than any project has: no contract is longer than 100,000 characters. -/
+def everyCall : Nat := 100000000
+
 /-- The functions that those in `todo` can reach, as far as `fuel` goes. -/
 def reached (w : World) : (fuel : Nat) → (todo done : List Fn) → List Fn
   | 0, _, done | _, [], done => done
@@ -181,7 +184,7 @@ end
 
 /-- The cells that a call to `f` could change, to pass to `changesOnly`: `#eval cellsWritten w p f`. -/
 def cellsWritten (w : World) (p : Principal) (f : String) (closedWorld : Bool := false) : List Cell :=
-  let all := ((reached w 2000 [(p, f)] []).flatMap fun (p, f) => match w.find p f with
+  let all := ((reached w everyCall [(p, f)] []).flatMap fun (p, f) => match w.find p f with
     | none => []
     | some fd => fd.body.writes p).eraseDups
   if changesOnly w p f all closedWorld then all.filter fun c => !changesOnly w p f (all.erase c) closedWorld else all
