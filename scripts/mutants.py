@@ -234,7 +234,7 @@ PROVING = [
     ("prove: a property holds after an outside call though it didn't before", "for k in s.known do", "for k in ([] : List Known) do", "def settled"),
     ("prove: a round of a loop needn't keep the properties", "parts := parts ++ needs.filter (!parts.contains ·)", "parts := parts", "def settled"),
     ("prove: nobody calls back for the contract itself", "if own then s.entries.map ({ · with sender := step.sender, during }) else []", "[]", "def Step.runs"),
-    ("prove: the deployment isn't looked at", "  let who := lit", "  if true then return {}\n  let who := lit", "def deployed"),
+    ("prove: the deployment isn't looked at", "  let mine := s.known", "  if true then return {}\n  let mine := s.known", "def deployed"),
     ("prove: a deployment changes nothing else", "if log.all own then continue", "if true then continue", "def deployed"),
     ("prove: a trait never leads to a contract that is here", "if q ≠ step.self && (s.w.find q f)", "if false && (s.w.find q f)", "def Step.runs"),
     ("prove: a contract that is being deployed already has its properties", "let s := match x.during with", "let s := match (none : Option Principal) with", "def keepsWith"),
