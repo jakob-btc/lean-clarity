@@ -192,7 +192,7 @@ confirmation. Properties that start with `test-`, and those about sums, aren't w
 ### In CI
 
 `clarity prove` exits with 0 if nothing is broken, also when it doesn't know. It exits with 1 if a property is broken, a contract can't be
-used or deployed, or Lean can't be asked with `--proof`, and with 2 if there is nothing to ask or an option is wrong. Functions
+used or can never be deployed, or Lean can't be asked with `--proof`, and with 2 if there is nothing to ask or an option is wrong. Functions
 that look like properties and aren't, such as a public `test-` function, are named and not looked at.
 
 Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It

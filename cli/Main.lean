@@ -313,13 +313,17 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let all := Prove.properties world
   if all.isEmpty then IO.eprintln "no properties found"; return 2
   if let some f := o.only.find? fun f => !all.any (isCalled · f) then IO.eprintln s!"no such property: {f}"; return 2
-  if let some c := Prove.cannotDeploy world then IO.eprintln s!"{c.text} can't be deployed: that fails in the model, so there is nothing to say about its properties"; return 1
+  if let some c := Prove.cannotDeploy world then IO.eprintln s!"{c.text} can never be deployed as it is, so there is nothing to say about its properties"; return 1
   -- with `--runs`, nothing is left out of the proof, and that many runs try to break all of them, as a check on what is proved
   let first := Prove.search world all 1 (o.runs.getD 500)
   let told : List (Prove.Property × Prove.Answer) := Prove.prove world (if o.runs.isSome then [] else first.map (·.1))
+  -- nor is there anything to say as long as no state is known
+  let told := match Prove.notDeployed world with
+    | some c => told.map fun (q, _) => (q, .open_ s!"the deployment of {c.text}, which fails in the first block of the model, with no calls before it" [])
+    | none => told
   let left := told.filterMap fun (q, a) => match a with | .proved => none | .open_ .. => if (first.lookup q.name).isSome then none else some q
   let broken := first ++ if o.runs.isSome then [] else Prove.search world left 2 5000
-  let looking := Prove.helpAll world (broken.map (·.1)) told
+  let looking := if (Prove.notDeployed world).isSome then [] else Prove.helpAll world (broken.map (·.1)) told
   let start ← IO.monoMsNow
   while (← looking.anyM fun (_, t) => return !(← IO.hasFinished t)) && (← IO.monoMsNow) < start + 120000 do IO.sleep 20
   let mut helped : List (Prove.Property × List Prove.Helper) := []

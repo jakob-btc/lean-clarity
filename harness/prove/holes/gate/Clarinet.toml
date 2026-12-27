@@ -1,0 +1,7 @@
+[contracts.gate]
+path = "gate.clar"
+clarity_version = 3
+
+[contracts.behind]
+path = "behind.clar"
+clarity_version = 3

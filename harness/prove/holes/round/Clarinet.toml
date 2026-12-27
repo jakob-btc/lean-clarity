@@ -1,0 +1,7 @@
+[contracts.one]
+path = "one.clar"
+clarity_version = 3
+
+[contracts.two]
+path = "two.clar"
+clarity_version = 3

@@ -133,23 +133,35 @@ def first : State := { var _ _ := none, map _ _ _ := none, ft _ _ _ := 0, supply
 /-- The contracts, each after those that it needs. -/
 def inOrder (w : World) : World := (w.map fun c => (c, (below w c.id).length)).mergeSort (·.2 ≤ ·.2) |>.map (·.1)
 
-/-- The state after deployment, or the contract that can't be deployed. What asks a contract that isn't here is left out, if it changes
-nothing itself; otherwise there is no telling. -/
-def deployAll_ (w : World) : Except (Option Principal) State := (inOrder w).foldlM (init := first) fun s c => match deploy w depth c s with
-  | .ok _ s => .ok s
-  | .stuck _ => c.init.foldlM (init := s) fun s (n, e) => match deploy w depth { c with init := [(n, e)] } s with
-    | .ok _ s => .ok s
-    | _ => if (e.writes c.id ++ (e.calls w c.id).flatMap fun (p, f) => Explore.loopCells w p f).isEmpty then .ok s else .error none
-  | _ => .error (some c.id)
+/-- The state after deployment, or the contract whose deployment fails. What asks a contract that isn't here is left out, if neither it nor
+a call back can change anything; otherwise there is no telling. -/
+def deployAll_ (w : World) : Except (Option Principal) State := do
+  let mut s := first
+  let mut there : World := []
+  for c in inOrder w do
+    match deploy w depth c s with
+    | .ok _ t => s := t
+    | .stuck _ =>
+      let back := there.flatMap fun d => (d.fns.filter (·.2.kind = .pub)).flatMap fun (f, _) => Explore.loopCells w d.id f
+      for (n, e) in c.init do
+        match deploy w depth { c with init := [(n, e)] } s with
+        | .ok _ t => s := t
+        | .stuck _ => unless (back ++ e.writes c.id ++ (e.calls w c.id).flatMap fun (p, f) => Explore.loopCells w p f).isEmpty do throw none
+        | _ => throw (some c.id)
+    | _ => throw (some c.id)
+    there := c :: there
+  return s
 
 def setUp (w : World) : Option State := (deployAll_ w).toOption
 
-/-- A contract whose deployment fails, in the model or in every way that can be followed. Then there is no state to say something about,
-and every property would hold. -/
+/-- A contract whose deployment fails in the model. On the chain it may work at another height, or after some calls. -/
+def notDeployed (w : World) : Option Principal := match deployAll_ w with | .error c => c | _ => none
+
+/-- A contract that can never be deployed: every way fails, or it and another need each other. Then there is no state to say something
+about, and every property would hold. -/
 def cannotDeploy (w : World) : Option Principal :=
-  match deployAll_ w with
-  | .error (some c) => some c
-  | _ => (w.find? fun c => let (ps, g) := (deployment w c).run { fuel := budget }; ps.isEmpty && !g.cut).map (·.id)
+  (w.find? fun c => (below w c.id).any (fun p => p ≠ c.id && (below w p).contains c.id) ||
+    let (ps, g) := (deployment w c).run { fuel := budget }; ps.isEmpty && !g.cut).map (·.id)
 
 def asking : Ctx := let u := users.headD (.standard 0); ⟨u, u, u⟩
 
