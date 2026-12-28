@@ -19,7 +19,7 @@ On GitHub, a workflow can run it on every change. The step fails if a property i
 ```yaml
 steps:
   - uses: actions/checkout@v7
-  - uses: jakob-btc/lean-clarity@v0.4.0
+  - uses: jakob-btc/lean-clarity@v0.4.1
     with: { run: prove Clarinet.toml }
 ```
 
@@ -266,7 +266,7 @@ defaultTargets = ["Proofs"]
 [[require]]
 name = "lean-clarity"
 git = "https://github.com/jakob-btc/lean-clarity"
-rev = "v0.4.0" # a fixed version, since an update can break proofs
+rev = "v0.4.1" # a fixed version, since an update can break proofs
 
 # Rebuild the proofs when a contract changes.
 [[input_dir]]
