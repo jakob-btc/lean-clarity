@@ -53,13 +53,16 @@ clarity check Clarinet.toml
 | `moves`, `mints` | whose tokens and STX it could move, other than the caller's own, and which tokens it could create | Read from the source and tested, not proven |
 | `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do. It is a place to look if the caller names it | Read from the source, not proven |
 | `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | Read from the source, not proven |
+| `shifts` | variables that it could change by an amount that the caller decides, as in `(+ (var-get fee) by)` | Read from the source, not proven |
 
 At the end it lists the places to look first: functions that move money, mint, choose a setting or act for the caller's contract, and for
-which it found no limit on who can call them. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw
-their own money. The list says where a missing check would hurt.
+which it found no limit on who can call them. A function that shifts a variable is listed if it moves no tokens or STX. If it does, the
+variable is a total, as a rule. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw their own
+money. The list says where a missing check would hurt.
 
 It can also miss a place:
 
+- A map entry that the caller can shift by some amount isn't listed. Many functions do that, such as votes.
 - A line such as `only if check-is-owner accepts tx-sender` says nothing until you have read that check. These checks are listed at the end.
 - If a function compares the caller with the address that pays, as the standard `transfer` does, it isn't listed. Whether the comparison
   is enforced isn't checked.
@@ -209,6 +212,8 @@ whose files are replaced.
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
 confirmation. Properties that start with `test-`, and those about sums, aren't written for Lean yet.
+
+With `--json`, each proved property has `"lean": true` if Lean confirmed it, and `false` if not, or if you didn't ask.
 
 ### In CI
 

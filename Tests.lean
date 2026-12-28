@@ -331,6 +331,11 @@ def answers : List (String × Report.Findings) := match load "(define-data-var o
     (define-public (either-one (a principal) (b principal) (x bool)) (begin (asserts! (is-eq tx-sender a) (err u1)) (ft-transfer? gold u1 (if x a b) tx-sender)))
     (define-public (let-go (c <t>)) (as-contract? ((with-all-assets-unsafe)) (try! (contract-call? c ping))))
     (define-public (rated (c <t>)) (ok (var-set fee (try! (contract-call? c rate)))))
+    (define-map votes uint uint)
+    (define-public (raise (by uint)) (ok (var-set fee (+ (var-get fee) by))))
+    (define-public (until (n uint)) (ok (var-set total (+ burn-block-height n))))
+    (define-public (vote (id uint) (n uint)) (ok (map-set votes id (+ (default-to u0 (map-get? votes id)) n))))
+    (define-public (deposit (n uint)) (begin (var-set total (+ (var-get total) n)) (stx-transfer? n tx-sender current-contract)))
     (define-public (never) (begin (asserts! false (err u1)) (ok true)))" with
   | .ok c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (n, Report.report [c] c.id n) else none
   | .error _ => []
@@ -338,7 +343,7 @@ def says (f : String) (q : Report.Findings → Bool) : Bool := (answers.lookup f
 def me : Principal := .contract 5 "t"
 #guard says "set-fee" fun a => a.guards = [(.sender, { keys := [.var me "owner"] })] && a.sets = [.var me "fee"] && a.complete
 #guard says "seize" fun a => a.guards = [] && a.sets = [.var me "owner"]
-#guard says "count" fun a => a.sets = [] && a.changes = [.var me "total"]
+#guard says "count" fun a => a.sets = [] && a.shifts = [] && a.changes = [.var me "total"]
 #guard says "stake" fun a => a.pays = [] && a.sets = [] && a.joins = [.map me "stakes"]
 #guard says "unstake" fun a => a.pays = [(.contract me, .stx)] && a.guards = [(.sender, { keys := [.entry me "stakes"] })]
 #guard says "mint" fun a => a.mints = [.supply me "gold"]
@@ -350,10 +355,15 @@ def me : Principal := .contract 5 "t"
 #guard says "either-one" fun a => a.asks = [.arg "a"] && a.matters
 #guard says "let-go" fun a => a.pays = [(.contract me, .any none "ping")]
 #guard says "rated" fun a => a.sets = [.var me "fee"]
+-- changed by an amount that the caller chooses
+#guard says "raise" fun a => a.sets = [] && a.shifts = [.var me "fee"] && a.matters
+#guard says "until" fun a => a.sets = [] && a.shifts = [.var me "total"] && a.matters
+#guard says "vote" fun a => a.shifts = [] && !a.matters
+#guard says "deposit" fun a => a.shifts = [.var me "total"] && !a.matters
 #guard says "never" fun a => a.never && !a.matters
 -- anyone can stake, so an entry in `stakes` is no permission, and nor is one in `vips` or `seconds`. One in `admins` is
 #guard (answers.filter fun a => a.2.look (Report.open_ (answers.map (·.2)))).map (·.1) = ["seize", "unstake", "mint", "move", "ask", "pay-many", "capped", "register",
-  "second", "vet", "reset", "either-one", "let-go", "rated"]
+  "second", "vet", "reset", "either-one", "let-go", "rated", "raise", "until"]
 
 /-! ## What `clarity explore` says -/
 

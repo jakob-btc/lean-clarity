@@ -190,6 +190,7 @@ def Style.lines (y : Style) (a : Findings) : List (String × List String) := [
   ("mints", a.mints.map fun | .supply p t | .nft p t => y.name p t | c => y.cell c),
   ("acts", a.acts.map fun (q, p, f) => s!"as {if q = y.self then "the contract" else y.short q} in {y.unseen f p}"),
   ("chooses", a.sets.map y.cell),
+  ("shifts", a.shifts.map y.cell),
   ("changes", a.changes.map y.cell),
   ("unsure", if a.complete then [] else ["it calls a contract that isn't here, or that the caller names, so it may move and change more"])]
 
@@ -344,7 +345,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   if o.json then
     IO.println (Lean.Json.arr (all.map fun q =>
       let a := (told.find? (·.1.name = q.name)).map (·.2)
-      .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
+      .mkObj <| [("version", .str version), ("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
             .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ (match b.sums world q with
               | [] => []
@@ -352,7 +353,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
               [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
-        | none, some .proved => [("answer", .str "proved")] ++ (if checked.isSome then [("lean", .bool (confirmed q))] else []) ++ match helped.find? (·.1.name = q.name) with
+        | none, some .proved => [("answer", .str "proved"), ("lean", .bool (confirmed q))] ++ match helped.find? (·.1.name = q.name) with
           | some (_, hs@(_ :: _)) => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
           | _ => []
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]

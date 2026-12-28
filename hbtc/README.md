@@ -17,7 +17,7 @@ Properties 6 to 8, 12 and 14 to 17 have further assumptions, listed below the ta
 | **3. Deposits** (`deposit_call`) | The exact share price does not fall, if shares existed before. The caller's sBTC goes to the reserve, and the shares are the deposit's value at the exact price, rounded down. |
 | **4. Funding claims** (`fund_claim_call`, `fund_claim_many_call`) | The exact share price does not fall, if shares remain. Each claim is funded once, at the displayed price rounded down, and its shares are burned. The caller is a manager, or the claim has cooled down (`fund-claim` only). |
 | **5. Round trip** (`round_trip_call`) | A claim for a deposit's shares, funded by `fund-claim` while net assets and supply are as the deposit left them, are worth no more than the deposit, if shares existed before it. This is about one claim, not a deposit split over several. |
-| **6. Claims are covered** (`covered_always`, `covered_from_deployment`) | From any state without claims, such as at deployment, and after any calls by anyone, with any arguments: the vault's spendable sBTC covers all funded claims together, fees included, and its hBTC covers all claims still waiting. |
+| **6. Claims are covered** (`covered_always`) | From any state in which this vault has no claims yet, and after any calls by anyone, with any arguments: the vault's spendable sBTC covers all funded claims together, fees included, and its hBTC covers all claims still waiting. |
 | **7. Batches** (`redeem_many`) | Each entry of `redeem-many` either pays its claim, or returns an error and changes nothing. |
 | **8. Access** (`access`, `complete`, [`Callers.lean`](Hermetica/Callers.lean)) | The caller is one that the access table, `table` in [`Access.lean`](Hermetica/Access.lean), allows. Any call, successful or not, changes at most the parts of storage that the table lists. All 130 public functions of the nine contracts are in it. Four of them call a token that their caller names, and are covered for the tokens in the model only (see below). |
 | **9. Solvency** (`update_state_call`) | After any accounting update, pending fees and pending reserve amounts together do not exceed total assets. |
@@ -28,7 +28,7 @@ Properties 6 to 8, 12 and 14 to 17 have further assumptions, listed below the ta
 | **14. Time locks** (`time_locks`, `a_days_notice`, [`Timelocks.lean`](Hermetica/Timelocks.lean)) | The owner, the roles, the waiting time itself, 13 numeric settings and the lists of assets and external addresses change only to what the owner requested, and only once the waiting time is over. So whatever isn't requested now is still the same at any time in the next 24 hours, whatever anyone calls. |
 | **15. Reserve funds** (`reserve_funds`, `reserve_funds_over_time`, [`Reserves.lean`](Hermetica/Reserves.lean)) | The sBTC of the reserve and the reserve fund only leaves them in payments to holders of the protocol role, and by property 8 only a holder can call their `transfer`. In any 24 hours, those are addresses that held the role at the start, or for which it was already requested. |
 | **16. Cap on losses** (`loss_cap`, `loss_cap_today`, [`Losses.lean`](Hermetica/Losses.lean)) | Only logging a reward or loss can lower the displayed share price, each time by at most the deviation limit plus one basis point for rounding. No two are closer together than the update window. So over a time shorter than one window the price falls by no more than that once, and over several windows the bound multiplies. |
-| **17. Redeeming** (`redeemable`, `redeemable_from_deployment`, [`Redeemable.lean`](Hermetica/Redeemable.lean)) | Anyone can redeem a funded claim that has cooled down, and the call succeeds, if redemptions are on and the claim's user isn't blacklisted. This holds in every state that calls can lead to from deployment on, under the assumptions below. |
+| **17. Redeeming** (`redeemable`, `redeemable_always`, [`Redeemable.lean`](Hermetica/Redeemable.lean)) | Anyone can redeem a funded claim that has cooled down, and the call succeeds, if redemptions are on and the claim's user isn't blacklisted. This holds in every state that calls can lead to from one without claims, under the assumptions below. |
 
 Properties 6 to 8, 12 and 14 to 17 share one assumption about four functions: `transfer` of the reserve and the reserve fund, the fee collector's `withdraw`,
 and `request-asset-add`. They call a token contract that their caller names. What is proved covers these
@@ -36,12 +36,26 @@ calls if that token is one of the twelve contracts in the model, such as sBTC. A
 leave out. Anyone can start such a call: the three that move tokens ask the token for a balance before they check that it is an
 approved asset. If it isn't, the call fails and the network undoes everything it did, but that isn't proved here.
 
+### Where the history starts
+
+On mainnet, this vault made its first claim in block 7,445,970, and the history that properties 6 and 17 are about starts just before it. The
+other contracts are over a million blocks older. Two earlier vaults had used them by then, along with the same counter for claims, and the
+second lost the protocol role in block 7,445,784. So for mainnet, use `covered_always` and `redeemable_always`: they start from any state in
+which this vault has no claims, whatever happened before. `redeemable_always` also needs that no exit fee is above 2% there, and that no
+higher one is requested. The contract for settings refuses that, but the proof doesn't cover the calls before the start.
+
+The theorems that end in `_from_deployment` are about these contracts deployed one after the other to an empty chain, without other vaults.
+They show that the assumptions can be met, not what happened on mainnet.
+
+### Assumptions
+
 Properties 6, 7, 12 and 17 also assume:
 
 - **Only the vault's own code acts as the vault**, which the network ensures.
 - **Holders of the protocol role don't misuse it.** A holder that isn't one of the nine contracts never calls `update-state`,
   `increment-claim-id`, `mint-for-protocol` or `burn-for-protocol` itself. The two trading contracts that hold the role today don't,
-  according to their source, which we read but didn't check in Lean. The owner could give the role to another contract.
+  according to their source, which we read but didn't check in Lean. Nor did `zest-interface-hbtc-v1`, which held it until block
+  9,471,597. The owner could give the role to another contract.
 - **sBTC's own protocol never lowers the vault's spendable sBTC.** It could, since it can burn and lock anyone's. What it does to
   other accounts, or mints to the vault, is covered (`History.elsewhere`), and so are sBTC's `transfer`, `transfer-many` and
   withdrawals by users. Changes made by sBTC's own protocol are assumed to keep the declared types of storage, as the
