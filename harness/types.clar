@@ -49,3 +49,11 @@
 ;; Nothing checks these
 (define-public (no-let (l (list 2 (buff 4)))) (let ((x (long l))) (ok (len x))))
 (define-public (no-list (l (list 2 (buff 4)))) (ok (len (list (long l) (long l)))))
+
+;; Results with different fields, from here and from another contract
+(define-private (own-stake (i uint)) (if (is-eq i u1) { a: i } { a: i, b: i }))
+(define-public (different (l (list 2 (buff 4)))) (ok (own-stake (len l))))
+(define-public (different-read (l (list 2 (buff 4)))) (ok (contract-call? .types-other stake-of (len l))))
+(define-public (different-in (l (list 2 (buff 4)))) (contract-call? .types-other stake-in (len l)))
+(define-public (different-out (l (list 2 (buff 4)))) (contract-call? .types-other stake-out (len l)))
+(define-public (different-field (l (list 2 (buff 4)))) (ok (get a (contract-call? .types-other stake-of (len l)))))

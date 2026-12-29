@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks `clarity prove` on properties whose answers are known: one named invariant-true-… or test-true-… must not be called broken,
-# and one named invariant-false-… or test-false-… must not be called proved. What it calls broken must be so on the VM. Lean must confirm most of what is proved, and refuse a proof once its contract is changed.
+# and one named invariant-false-… or test-false-… must not be called proved. One named test-unless-… is proved unless a number is too large. What it calls broken must be so on the VM. Lean must confirm most of what is proved, and refuse a proof once its contract is changed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 at=harness/out/prove-traps
@@ -9,7 +9,7 @@ rm -rf "$at"; mkdir -p "$at"
 scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   clarity() { lake env .lake/build/bin/clarity prove --json "$@"; [ $? -le 1 ]; }
   jobs=()
-  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do
+  for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/calls/large prove/calls/deep prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do
     out=$at/$(basename $d); mkdir -p $out
     # Lean gives up on `alone`, but only after five minutes
     proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof=()
@@ -39,22 +39,22 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
 python3 -I - "$at" <<'PY'
 import json, sys
 bad = 0
-for name, least in (("answers", {"proved": 56, "broken": 79}), ("all", {})):
-    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "helped", "sums", "holes", "lacking", "early", "gate", "back") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
+for name, least in (("answers", {"proved": 56, "broken": 82}), ("all", {})):
+    answers = [a for d in ("prove", "limits", "calls", "alone", "odd", "large", "deep", "helped", "sums", "holes", "lacking", "early", "gate", "back") for a in json.load(open(f"{sys.argv[1]}/{d}/{name}.json"))]
     said = {a["contract"].split(".")[1] + "." + a["property"]: a["answer"] for a in answers}
-    wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"))]
+    wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"), ("proved-unless", "false"), ("proved-unless", "unclear")) or (p.split("-")[1] == "unless" and a != "proved-unless")]
     if name == "answers":
         lean = [a for a in answers if a.get("lean")]
         print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' and a['property'].startswith('invariant-') for a in answers)}")
         if len(lean) < 24 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
-    count = {a: sum(v == a for v in said.values()) for a in ("proved", "broken", "unknown")}
-    print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
+    count = {a: sum(v == a for v in said.values()) for a in ("proved", "proved-unless", "broken", "unknown")}
+    print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['proved-unless']} unless a number is too large, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")
     bad |= bool(wrong) or not said
     for a, n in least.items():
         if count[a] < n: print(f"fewer than {n} are {a}"); bad = 1
 sys.exit(bad)
 PY
-for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do
+for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/calls/large prove/calls/deep prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do
   scripts/node.sh node harness/prove.mjs harness/$d "$at/$(basename $d)/answers.json"
 done

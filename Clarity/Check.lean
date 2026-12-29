@@ -281,7 +281,7 @@ partial def expr (c : Contract) (env : List (String × Ty)) : Expr → M Ty
       if c'.id = c.id then continue
       if let some fd := lookup c'.fns f then
         if fd.kind != .priv && fd.params.length == ts.length then all := (← call c' f ts) :: all
-    all.foldlM (fun a b => do Ty.join a b) .never
+    Ty.mergeAll all
   | .restrict o ks es b => do discard (expr c env o); expr c env (.asContract ks es b)
   | .asContract _ es b => do
     for e in es do discard (Ty.merge .never (← expr c env e))
@@ -305,8 +305,10 @@ partial def call (c : Contract) (f : String) (args : List Ty) : M Ty := do
     let outer ← get
     modify ({ · with returns := .never, at_ := (c.id, f) })
     let t ← expr c (fd.params.zip ts) fd.body
-    -- with `impl-trait`, a call through a trait doesn't check that the result has the type that the trait says
-    let t ← (if fd.kind == .priv then Ty.join else Ty.merge) t (← get).returns
+    -- The VM leaves a result alone, except that a call through a trait refuses one without the type that the trait says. The model doesn't
+    -- check that, so what may be called in this way needs one type.
+    let named := fd.kind != .priv && (c :: w).any (·.decls.traits.any (·.2.any (·.1 = f)))
+    let t ← (if named then Ty.merge else Ty.join) t (← get).returns
     modify ({ · with returns := outer.returns, at_ := outer.at_ })
     return t
   if fd.types.length != fd.params.length then look args else do

@@ -1,0 +1,10 @@
+[project]
+name = "deep"
+
+[contracts.token-trait]
+path = "token-trait.clar"
+clarity_version = 3
+
+[contracts.deep]
+path = "deep.clar"
+clarity_version = 3

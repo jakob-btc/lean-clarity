@@ -443,14 +443,23 @@ theorem redeemable (d : Nat) (sender caller : Principal) (id : Nat) (s : State) 
     exact p
   · cases k
 
-/-- **Property 17, from deployment on.** -/
+/-- **Property 17, over time**, from any state in which the vault has no claims yet and the exit fees are at most 2%, which the contract
+for settings enforces. On mainnet, that is the state just before the vault's first claim. -/
+theorem redeemable_always (d : Nat) (sender caller : Principal) (id : Nat) {s t : State} (h : Typed s)
+    (h0 : ∀ k, s.map vault "claims" k = none) (fees : FeesCapped s) (custom : CustomCapped s) (run : Timeline claimRules s t)
+    {c : Claim} {a : Nat} (hm : HasClaim t.map id c) (ha : c.assets = some a) (r : CanRedeem t c a) :
+    ∃ f u, contractCall hbtc (d + 8) sender caller vault "redeem" [.uint id] t = .ok (.ok (.uint (a - f))) u ∧ PaidOutClaim t id c a f u :=
+  redeemable d sender caller id t (run.typed h) (covered_always h h0 run.history)
+    (sound_always h (covered_at_first h0) ⟨fun id c k => (by rw [HasClaim, h0] at k; cases k), fees, custom⟩ run) hm ha r
+
+/-- In particular from `deployed` on. -/
 theorem redeemable_from_deployment (d : Nat) (sender caller : Principal) (id : Nat) {s : State} (run : Timeline claimRules deployed s)
     {c : Claim} {a : Nat} (hm : HasClaim s.map id c) (ha : c.assets = some a) (r : CanRedeem s c a) :
     ∃ f t, contractCall hbtc (d + 8) sender caller vault "redeem" [.uint id] s = .ok (.ok (.uint (a - f))) t ∧ PaidOutClaim s id c a f t :=
-  redeemable d sender caller id s (run.typed deployed_typed) (covered_from_deployment run.history)
-    (sound_always deployed_typed (covered_at_first deployed_claims) deployed_sound run) hm ha r
+  redeemable_always d sender caller id deployed_typed deployed_claims deployed_sound.fees deployed_sound.custom run hm ha r
 
 check_axioms redeemable
+check_axioms redeemable_always
 check_axioms redeemable_from_deployment
 check_axioms sound_always
 

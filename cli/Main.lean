@@ -34,7 +34,7 @@ structure Options where
   proof : Option String := none
 
 /-- The same as in `lakefile.toml`. -/
-def version := "0.4.0"
+def version := "0.4.1"
 
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
@@ -191,6 +191,7 @@ def Style.lines (y : Style) (a : Findings) : List (String × List String) := [
   ("mints", a.mints.map fun | .supply p t | .nft p t => y.name p t | c => y.cell c),
   ("acts", a.acts.map fun (q, p, f) => s!"as {if q = y.self then "the contract" else y.short q} in {y.unseen f p}"),
   ("chooses", a.sets.map y.cell),
+  ("shifts", a.shifts.map y.cell),
   ("changes", a.changes.map y.cell),
   ("unsure", if a.complete then [] else ["it calls a contract that isn't here, or that the caller names, so it may move and change more"])]
 
@@ -268,7 +269,7 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
       let s := Show.expr { short := Principal.text, self := .standard 0, exact := true } h.fn.body
       if v < 3 then s.replace "tenure-height" "block-height" else s
     let mine := (hs.zipIdx 1).filter (·.1.self = c.id) |>.map fun (h, i) =>
-      s!"\n(define-read-only (invariant-helper-{i}-of-clarity-prove{String.join ((h.fn.params.zip h.fn.types).map fun (n, t) => s!" ({n} {Write.shape t})")})\n  {body h})\n"
+      s!"\n(define-read-only (invariant-helper-{i}-of-clarity-prove{String.join ((h.fn.params.zip h.fn.types).map fun (n, t) => s!" ({n} {Prove.typeText t})")})\n  {body h})\n"
     -- one that can't be written down is left out, and then Lean says what doesn't hold without it
     let text := src ++ String.join (mine.filter fun h => (Parse.contract c.id v (src ++ h)).toOption.isSome)
     let path := s!"{dir}/{c.id.text}.clar"
@@ -322,53 +323,73 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let told := match Prove.notDeployed world with
     | some c => told.map fun (q, _) => (q, .open_ s!"the deployment of {c.text}, which fails in the first block of the model, with no calls before it" [])
     | none => told
-  let left := told.filterMap fun (q, a) => match a with | .proved => none | .open_ .. => if (first.lookup q.name).isSome then none else some q
-  let broken := first ++ if o.runs.isSome then [] else Prove.search world left 2 5000
+  let left := told.filterMap fun (q, a) => match a with | .proved => none | .unless _ | .open_ .. => if (first.lookup q.name).isSome then none else some q
+  -- what users bring, such as a token, is not in the project
+  let standIns := Prove.standIns world (Prove.users.getD 1 (.standard 0))
+  let there := world ++ standIns.map (·.contract)
+  let aimed ← if o.runs = some 0 then pure [] else
+    Prove.searchEach there (if o.runs.isSome then all.filter fun q => (first.lookup q.name).isNone else left) (if o.runs.isSome then 1 else 6) 20000 20000
+  let broken := first ++ aimed
   let looking := if (Prove.notDeployed world).isSome then [] else Prove.helpAll world (broken.map (·.1)) told
   let start ← IO.monoMsNow
   while (← looking.anyM fun (_, t) => return !(← IO.hasFinished t)) && (← IO.monoMsNow) < start + 120000 do IO.sleep 20
-  let mut helped : List (Prove.Property × List Prove.Helper) := []
+  let mut helped : List (Prove.Property × List Prove.Helper × Prove.Answer) := []
   let mut late := false
   for (q, t) in looking do
     if ← IO.hasFinished t then helped := helped ++ (t.get.map (q, ·)).toList else late := true
-  let told : List (Prove.Property × Prove.Answer) := told.map fun (q, a) => (q, if helped.any fun (r, _) => r.name = q.name then .proved else a)
-  let short : Style := { world, self := .standard 0 }
+  let told : List (Prove.Property × Prove.Answer) := told.map fun (q, a) => (q, ((helped.find? (·.1.name = q.name)).map (·.2.2)).getD a)
+  let short : Style := { world := there, self := .standard 0 }
   let names : Show.Names := { short := if o.json then Principal.text else short.short, self := .standard 0, exact := o.json }
   let text (v : Value) : String := Show.value names v
-  let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
+  let wrong := told.filter fun (q, a) => (a matches .proved | .unless _) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
   let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
   let checked : Option Confirmed ← match o.proof with
-    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
+    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs, _) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
   let confirmed (q : Prove.Property) : Bool := match checked with | some (.ok l) => l.any fun r => r.self = q.self && r.called = q.called | _ => false
+  let number (q : Prove.Property) (t : Explore.T) : String := (Show.term { names with self := q.self } t).replace s!"{q.called} " ""
+  let helpers (q : Prove.Property) : List Prove.Helper := ((helped.find? (·.1.name = q.name)).map (·.2.1)).getD []
+  let with_ (q : Prove.Property) : List (String × Lean.Json) := match helpers q with
+    | [] => []
+    | hs => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
   if o.json then
     IO.println (Lean.Json.arr (all.map fun q =>
       let a := (told.find? (·.1.name = q.name)).map (·.2)
-      .mkObj <| [("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
+      .mkObj <| [("version", .str version), ("property", .str q.called), ("contract", .str q.self.text)] ++ match broken.lookup q.name, a with
         | some b, _ => [("answer", .str "broken"), ("accounts", .arr (Prove.users.map (.str ·.text)).toArray), ("args", .arr (b.args.map (.str <| text ·)).toArray), ("calls", .arr (b.calls.map fun c =>
-            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ (match b.sums world q with
+            .mkObj [("contract", .str c.target.text), ("fn", .str c.fn), ("args", .arr (c.args.map (.str <| text ·)).toArray), ("sender", .str c.sender.text), ("height", .num c.height)]).toArray)] ++ (match standIns.filter fun s => b.uses s.contract.id with
+              | [] => []
+              | l => [("standIns", .arr (l.map fun s => .mkObj [("contract", .str s.contract.id.text), ("source", .str s.source)]).toArray)]) ++ (match b.sums there q with
               | [] => []
               | l => [("sums", .arr (l.map fun (x, all) => .mkObj [("name", .str x.name), ("contract", .str x.self.text), ("of", .str x.called), ("args", .arr (all.map fun args => .arr (args.map (.str <| text ·)).toArray).toArray)]).toArray)]) ++ if !q.isTest then [] else
-              [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
+              [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num b.height)] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
-        | none, some .proved => [("answer", .str "proved")] ++ (if checked.isSome then [("lean", .bool (confirmed q))] else []) ++ match helped.find? (·.1.name = q.name) with
-          | some (_, hs@(_ :: _)) => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
-          | _ => []
+        | none, some .proved => [("answer", .str "proved"), ("lean", .bool (confirmed q))] ++ with_ q
+        | none, some (.unless over) => [("answer", .str "proved-unless"), ("unless", .arr (over.map fun (t, most) =>
+            .mkObj [("number", .str (number q t)), ("over", .str (toString most))]).toArray)] ++ with_ q
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
         | none, none => [("answer", .str "unknown")]).toArray).pretty
   else for q in all do
     match broken.lookup q.name, (told.find? (·.1.name = q.name)).map (·.2) with
     | some b, _ =>
-      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
-      for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}"
-      if b.returns world q then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
-      for (x, all) in b.sums world q do IO.println s!"    where ({x.name}) adds up {if all.isEmpty then "nothing" else ", ".intercalate ((all.take 12).map fun args => Show.paren (x.called :: args.map text))}{if 12 < all.length then " and others" else ""}"
+      IO.println s!"✗ {q.name} is broken{if b.args.isEmpty then "" else s!" for {" ".intercalate (b.args.map text)}"}, {if !q.isTest then "" else s!"run by {short.short b.sender}{if 100 < b.height then s!" in block {b.height}" else ""}, "}{match b.any with | some (f, args) => s!"with any-call as {Show.paren (f :: args.map text)}, " | none => ""}{if b.calls.isEmpty then "right after deployment" else "after"}"
+      let far := 100 < b.height
+      let at_ (h : Nat) := if far then s!" in block {h}" else ""
+      for c in b.calls do IO.println s!"    {Show.paren (c.fn :: c.args.map text)} of {short.short c.target}, sent by {short.short c.sender}{at_ c.height}"
+      for s in standIns do if b.uses s.contract.id then IO.println s!"    where {short.short s.contract.id} is a simple contract, such as a token, that stands in for those that users bring"
+      if b.returns there q then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
+      for (x, all) in b.sums there q do IO.println s!"    where ({x.name}) adds up {if all.isEmpty then "nothing" else ", ".intercalate ((all.take 12).map fun args => Show.paren (x.called :: args.map text))}{if 12 < all.length then " and others" else ""}"
     | none, some .proved =>
-      let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
-      IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if hs.isEmpty then "" else ", with the help of"}"
-      for h in hs do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
+      IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if (helpers q).isEmpty then "" else ", with the help of"}"
+      for h in helpers q do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
+    | none, some (.unless over) =>
+      IO.println s!"✓ {q.name} is proved, unless a number in the test is too large:"
+      let power (n : Int) : String := if n = maxUint then "2^128 - 1" else "2^127 - 1"
+      for (t, most) in over do IO.println s!"    {number q t} is more than {power most}"
+      unless (helpers q).isEmpty do IO.println "  with the help of"
+      for h in helpers q do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
       for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(["tx-sender", "contract-caller", "another sender", "another caller"].any fun who => s.startsWith s!"(not (is-eq {who} ")).take 12 do IO.println s!"    {l}"
@@ -378,7 +399,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then
     IO.println s!"Not in this project, so they may do anything: {", ".intercalate (lacking.map short.short)}"
   if let some (.error e) := checked then IO.eprintln s!"Lean confirms none of them: {e}"
-  if !o.json && proved.any (!confirmed ·) then
+  if !o.json && (proved.any (!confirmed ·) || told.any (·.2 matches .unless _)) then
     IO.println s!"{if checked.isSome && proved.any confirmed then "The others are proved" else "Proved"} by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
   let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty || checked matches some (.error _) then 1 else 0

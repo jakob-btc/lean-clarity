@@ -349,6 +349,7 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.setVar c n v).nft = s.nft ∧ (s.setVar c n v).stx = s.stx ∧ (s.setVar c n v).moved = s.moved ∧
     (s.setVar c n v).nftMoved = s.nftMoved ∧ (s.setVar c n v).stxMoved = s.stxMoved ∧ (s.setVar c n v).time = s.time ∧
     (s.setVar c n v).height = s.height ∧ (s.setVar c n v).burnHeight = s.burnHeight ∧
+    (s.setVar c n v).tenureHeight = s.tenureHeight ∧
     (s.setVar c n v).chain = s.chain ∧ (s.setVar c n v).stxSupply = s.stxSupply := by
   simp only [setVar, and_self]
 @[clar] theorem setMap_frame :
@@ -364,6 +365,7 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.setFt c t p a).nft = s.nft ∧ (s.setFt c t p a).stx = s.stx ∧ (s.setFt c t p a).moved = s.moved ∧
     (s.setFt c t p a).nftMoved = s.nftMoved ∧ (s.setFt c t p a).stxMoved = s.stxMoved ∧ (s.setFt c t p a).time = s.time ∧
     (s.setFt c t p a).height = s.height ∧ (s.setFt c t p a).burnHeight = s.burnHeight ∧
+    (s.setFt c t p a).tenureHeight = s.tenureHeight ∧
     (s.setFt c t p a).chain = s.chain ∧ (s.setFt c t p a).stxSupply = s.stxSupply := by
   simp only [setFt, and_self]
 @[clar] theorem setSupply_frame :
@@ -379,6 +381,7 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.setNft c t i o).supply = s.supply ∧ (s.setNft c t i o).stx = s.stx ∧ (s.setNft c t i o).moved = s.moved ∧
     (s.setNft c t i o).nftMoved = s.nftMoved ∧ (s.setNft c t i o).stxMoved = s.stxMoved ∧ (s.setNft c t i o).time = s.time ∧
     (s.setNft c t i o).height = s.height ∧ (s.setNft c t i o).burnHeight = s.burnHeight ∧
+    (s.setNft c t i o).tenureHeight = s.tenureHeight ∧
     (s.setNft c t i o).chain = s.chain ∧ (s.setNft c t i o).stxSupply = s.stxSupply := by
   simp only [setNft, and_self]
 @[clar] theorem stxSupply_set : (s.setStxSupply a).stxSupply = a := rfl
@@ -402,6 +405,7 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.move p c t a).supply = s.supply ∧ (s.move p c t a).nft = s.nft ∧ (s.move p c t a).stx = s.stx ∧
     (s.move p c t a).nftMoved = s.nftMoved ∧ (s.move p c t a).stxMoved = s.stxMoved ∧ (s.move p c t a).time = s.time ∧
     (s.move p c t a).height = s.height ∧ (s.move p c t a).burnHeight = s.burnHeight ∧
+    (s.move p c t a).tenureHeight = s.tenureHeight ∧
     (s.move p c t a).chain = s.chain ∧ (s.move p c t a).stxSupply = s.stxSupply := by
   simp only [move, and_self]
 @[clar] theorem moveNft_frame :
@@ -409,6 +413,7 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.moveNft p c t i).supply = s.supply ∧ (s.moveNft p c t i).nft = s.nft ∧ (s.moveNft p c t i).stx = s.stx ∧
     (s.moveNft p c t i).moved = s.moved ∧ (s.moveNft p c t i).stxMoved = s.stxMoved ∧ (s.moveNft p c t i).time = s.time ∧
     (s.moveNft p c t i).height = s.height ∧ (s.moveNft p c t i).burnHeight = s.burnHeight ∧
+    (s.moveNft p c t i).tenureHeight = s.tenureHeight ∧
     (s.moveNft p c t i).chain = s.chain ∧ (s.moveNft p c t i).stxSupply = s.stxSupply := by
   simp only [moveNft, and_self]
 @[clar] theorem moveStx_frame :
@@ -416,25 +421,27 @@ variable (s u : State) (c c' p p' : Principal) (n n' t t' : String) (v k k' i i'
     (s.moveStx p a).supply = s.supply ∧ (s.moveStx p a).nft = s.nft ∧ (s.moveStx p a).stx = s.stx ∧
     (s.moveStx p a).moved = s.moved ∧ (s.moveStx p a).nftMoved = s.nftMoved ∧ (s.moveStx p a).time = s.time ∧
     (s.moveStx p a).height = s.height ∧ (s.moveStx p a).burnHeight = s.burnHeight ∧
+    (s.moveStx p a).tenureHeight = s.tenureHeight ∧
     (s.moveStx p a).chain = s.chain ∧ (s.moveStx p a).stxSupply = s.stxSupply := by
   simp only [moveStx, and_self]
 @[clar] theorem log_frame :
     (s.log v).var = s.var ∧ (s.log v).map = s.map ∧ (s.log v).ft = s.ft ∧ (s.log v).supply = s.supply ∧
     (s.log v).nft = s.nft ∧ (s.log v).stx = s.stx ∧ (s.log v).moved = s.moved ∧ (s.log v).nftMoved = s.nftMoved ∧
     (s.log v).stxMoved = s.stxMoved ∧ (s.log v).time = s.time ∧ (s.log v).height = s.height ∧
+    (s.log v).burnHeight = s.burnHeight ∧ (s.log v).tenureHeight = s.tenureHeight ∧
     (s.log v).chain = s.chain ∧ (s.log v).stxSupply = s.stxSupply := by
   simp only [log, and_self]
 @[clar] theorem clearMoved_frame :
     (s.clearMoved).var = s.var ∧ (s.clearMoved).map = s.map ∧ (s.clearMoved).ft = s.ft ∧ (s.clearMoved).supply = s.supply ∧
     (s.clearMoved).nft = s.nft ∧ (s.clearMoved).stx = s.stx ∧ (s.clearMoved).time = s.time ∧
     (s.clearMoved).height = s.height ∧ (s.clearMoved).burnHeight = s.burnHeight ∧
-    (s.clearMoved).chain = s.chain ∧ (s.clearMoved).stxSupply = s.stxSupply := by
+    (s.clearMoved).tenureHeight = s.tenureHeight ∧ (s.clearMoved).chain = s.chain ∧ (s.clearMoved).stxSupply = s.stxSupply := by
   simp only [clearMoved, and_self]
 @[clar] theorem addMoved_frame :
     (s.addMoved u).var = s.var ∧ (s.addMoved u).map = s.map ∧ (s.addMoved u).ft = s.ft ∧ (s.addMoved u).supply = s.supply ∧
     (s.addMoved u).nft = s.nft ∧ (s.addMoved u).stx = s.stx ∧ (s.addMoved u).time = s.time ∧
     (s.addMoved u).height = s.height ∧ (s.addMoved u).burnHeight = s.burnHeight ∧
-    (s.addMoved u).chain = s.chain ∧ (s.addMoved u).stxSupply = s.stxSupply := by
+    (s.addMoved u).tenureHeight = s.tenureHeight ∧ (s.addMoved u).chain = s.chain ∧ (s.addMoved u).stxSupply = s.stxSupply := by
   simp only [addMoved, and_self]
 end State
 

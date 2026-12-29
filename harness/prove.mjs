@@ -76,6 +76,7 @@ async function check(a, totals = {}) {
         src = src.replace(new RegExp(`(\\(define-(?:private|read-only)\\s+\\(${s.split(" ")[1].replace(/[^\w-]/g, "\\$&")}\\)\\s+)u0\\s*\\)`), (_, head) => `${head}${total > 2n ** 128n - 1n ? "(/ u1 u0)" : `u${total}`})`);
       if (sim.getContractSource(`${address}.${name}`) === undefined) sim.deployContract(name, src, { clarityVersion: c.version }, address);
     }
+    for (const s of a.standIns ?? []) { const [address, name] = s.contract.split("."); sim.deployContract(name, s.source, { clarityVersion: 3 }, address); }
     // a contract that isn't in the project makes its calls as itself
     for (const who of new Set(a.calls.map((c) => c.sender).filter((s) => s.includes(".")))) {
       const [address, name] = who.split(".");

@@ -9,8 +9,9 @@ import Clarity.Guards
   Without one, `Findings.asks` says what the function compares the caller with.
 * Whose tokens and STX can it move? `Findings.pays`.
 * Which variables and maps can it set outright, to something that the caller chose or that is written in the source? `Findings.sets`.
+* Which variables can it only shift, by something that the caller chose? `Findings.shifts`.
 
-The last two come from following each value back to where it came from: the caller, an argument, or storage. No theorem relies on them.
+All but the first come from following each value back to where it came from: the caller, an argument, or storage. No theorem relies on them.
 What a function can change at all is a question for `changesOnly`, which has one.
 -/
 namespace Clarity.Report
@@ -88,6 +89,9 @@ structure Facts where
   mints : List Cell := []
   acts : List (Principal × Option Principal × String) := []
   sets : List Cell := []
+  shifts : List Cell := []
+  /-- Something moves, whoever pays. -/
+  moves : Bool := false
   /-- Maps in which it makes an entry about the caller, and those in which it makes one for an argument. -/
   joins : List Cell := []
   admits : List Cell := []
@@ -117,6 +121,7 @@ def Here.acting (h : Here) : Option Principal := match h.sender.val with
   | _ => none
 
 def pay (h : Here) (payer : Abs) (a : Asset) : M Unit := do
+  modify fun s => { s with moves := true }
   let p? : Option Payer := match payer.val with
     | some (.principal p) => if h.frozen then none else some (.contract p)
     | some _ => none
@@ -148,6 +153,13 @@ def write (c : Cell) (parts : List Abs) : M Unit := do
     | _ => false
   if ok then modify fun s => { s with sets := add s.sets c }
 
+/-- The value written to a variable depends on an argument, and also on what was stored or on the chain: `(+ (var-get fee) by)`. Maps are
+left out, since most functions that update an entry do this. -/
+def shift (c : Cell) (value : Abs) : M Unit := do
+  let l := value.from_ ++ value.rest
+  if l.any (· matches .arg _) && l.any (fun | .cell _ | .other => true | _ => false) then
+    modify fun s => { s with shifts := add s.shifts c }
+
 def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   let p := h.self
   match o, as with
@@ -177,7 +189,7 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
       -- `findGuard` keeps the last of those that will do
       modify fun s => { s with keys := add s.keys (.flag p n) }
     return .of [] [.cell (.map p n)]
-  | .varSet n _, [v] => write (.var p n) [v]; return {}
+  | .varSet n _, [v] => write (.var p n) [v]; shift (.var p n) v; return {}
   | .mapSet n .., [k, v] | .mapInsert n .., [k, v] =>
     if k.from_.contains .caller then modify fun s => { s with joins := add s.joins (.map p n) }
     else if !k.from_.isEmpty && k.from_.all (fun | .arg _ => true | _ => false) then modify fun s => { s with admits := add s.admits (.map p n) }
@@ -281,6 +293,10 @@ structure Findings where
   the one that it calls, which can then do what others allow this contract to do. -/
   acts : List (Principal × Option Principal × String) := []
   sets : List Cell := []
+  /-- Variables that it changes by an amount that the caller chooses, from what was stored or what the chain says. -/
+  shifts : List Cell := []
+  /-- Some tokens or STX move, if only the caller's own. -/
+  moves : Bool := false
   joins : List Cell := []
   admits : List Cell := []
   /-- Everything that it can change. -/
@@ -320,15 +336,18 @@ def report (w : World) (p : Principal) (f : String) : Findings :=
     let guards := if never then [] else find false
     let assumed := if never || !guards.isEmpty then [] else find true
     { guards := guards ++ assumed, assumes := !assumed.isEmpty, never, asks := facts.asks, pays := facts.pays, mints := facts.mints
-      acts := facts.acts, sets := facts.sets, joins := facts.joins, admits := facts.admits, changes, complete := changesOnly w p f changes }
+      acts := facts.acts, sets := facts.sets, shifts := facts.shifts.filter (!facts.sets.contains ·), moves := facts.moves
+      joins := facts.joins, admits := facts.admits, changes, complete := changesOnly w p f changes }
 
 /-- Can the payer be an address that the function doesn't compare the caller with? -/
 def Findings.risky (a : Findings) : Payer → Bool
   | .contract _ => true
   | .from_ l => l.isEmpty || l.any fun x => x ≠ .caller && !a.asks.contains x
 
-/-- It pays from the contract, mints, decides a setting, or lets the caller's contract act as this one. -/
-def Findings.matters (a : Findings) : Bool := a.pays.any (a.risky ·.1) || !a.mints.isEmpty || !a.sets.isEmpty || a.acts.any (·.2.1.isNone)
+/-- It pays from the contract, mints, decides a setting, or lets the caller's contract act as this one. Shifting something counts if nothing
+moves. Otherwise it is a total that follows a payment, as a rule. -/
+def Findings.matters (a : Findings) : Bool :=
+  a.pays.any (a.risky ·.1) || !a.mints.isEmpty || !a.sets.isEmpty || a.acts.any (·.2.1.isNone) || (!a.shifts.isEmpty && !a.moves)
 
 /-- Did it find a limit on who can call the function, other than an entry in one of the maps `opened`? -/
 def Findings.limited (a : Findings) (opened : List Cell) : Bool :=

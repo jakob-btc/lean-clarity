@@ -1,0 +1,48 @@
+;; Swaps and permissions that only break after the right calls, in the right order, by the right account.
+(use-trait token-trait .token-trait.token-trait)
+(define-constant OWNER tx-sender)
+(define-map deals uint { seller: principal, token: principal, amount: uint, price: uint, until: uint })
+(define-data-var deal-count uint u0)
+(define-map listed principal bool)
+(define-map helpers { owner: principal, helper: principal, id: uint } bool)
+(define-map helpers-all { owner: principal, helper: principal } bool)
+(define-map items uint principal)
+
+(define-public (list-token (token <token-trait>))
+  (begin
+    (asserts! (is-eq tx-sender OWNER) (err u1))
+    (asserts! (> (try! (contract-call? token get-decimals)) u6) (err u2))
+    (ok (map-set listed (contract-of token) true))))
+
+;; The seller's tokens wait here for a buyer.
+(define-public (offer (token <token-trait>) (amount uint) (price uint))
+  (let ((id (var-get deal-count)))
+    (asserts! (default-to false (map-get? listed (contract-of token))) (err u3))
+    (asserts! (and (> amount u0) (> price u0)) (err u4))
+    (try! (contract-call? token transfer amount tx-sender (as-contract tx-sender) none))
+    (map-set deals id { seller: tx-sender, token: (contract-of token), amount: amount, price: price, until: (+ stacks-block-height u144) })
+    (var-set deal-count (+ id u1))
+    (ok id)))
+
+(define-public (take (token <token-trait>) (id uint))
+  (let ((deal (unwrap! (map-get? deals id) (err u5))) (buyer tx-sender))
+    (asserts! (is-eq (contract-of token) (get token deal)) (err u6))
+    (try! (stx-transfer? (get price deal) tx-sender (get seller deal)))
+    (try! (as-contract (contract-call? token transfer (get amount deal) tx-sender buyer none)))
+    (map-delete deals id)
+    (ok true)))
+
+(define-public (claim (id uint))
+  (begin
+    (asserts! (is-none (map-get? items id)) (err u7))
+    (ok (map-set items id tx-sender))))
+(define-public (allow (helper principal) (id uint) (yes bool))
+  (ok (map-set helpers { owner: tx-sender, helper: helper, id: id } yes)))
+(define-public (allow-all (helper principal) (yes bool))
+  (ok (map-set helpers-all { owner: tx-sender, helper: helper } yes)))
+(define-read-only (may-use (helper principal) (id uint))
+  (match (map-get? items id)
+    owner (or (is-eq owner helper)
+              (default-to false (map-get? helpers { owner: owner, helper: helper, id: id }))
+              (default-to false (map-get? helpers-all { owner: owner, helper: helper })))
+    false))

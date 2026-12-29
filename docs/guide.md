@@ -19,7 +19,7 @@ On GitHub, a workflow can run it on every change. The step fails if a property i
 ```yaml
 steps:
   - uses: actions/checkout@v7
-  - uses: jakob-btc/lean-clarity@v0.4.0
+  - uses: jakob-btc/lean-clarity@v0.4.1
     with: { run: prove Clarinet.toml }
 ```
 
@@ -53,13 +53,16 @@ clarity check Clarinet.toml
 | `moves`, `mints` | whose tokens and STX it could move, other than the caller's own, and which tokens it could create | Read from the source and tested, not proven |
 | `acts` | where it calls a contract that isn't here as itself, without letting it move funds. That contract can still do what others allow this one to do. It is a place to look if the caller names it | Read from the source, not proven |
 | `chooses` | variables and maps that it could set to a value that the caller or the source decides, such as a fee or an owner | Read from the source, not proven |
+| `shifts` | variables that it could change by an amount that the caller decides, as in `(+ (var-get fee) by)` | Read from the source, not proven |
 
 At the end it lists the places to look first: functions that move money, mint, choose a setting or act for the caller's contract, and for
-which it found no limit on who can call them. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw
-their own money. The list says where a missing check would hurt.
+which it found no limit on who can call them. A function that shifts a variable is listed if it moves no tokens or STX. If it does, the
+variable is a total, as a rule. An entry in a map is no limit if anyone can get one. **These aren't bugs.** Anyone may withdraw their own
+money. The list says where a missing check would hurt.
 
 It can also miss a place:
 
+- A map entry that the caller can shift by some amount isn't listed. Many functions do that, such as votes.
 - A line such as `only if check-is-owner accepts tx-sender` says nothing until you have read that check. These checks are listed at the end.
 - If a function compares the caller with the address that pays, as the standard `transfer` does, it isn't listed. Whether the comparison
   is enforced isn't checked.
@@ -144,8 +147,10 @@ There are three answers:
 - **Proved:** it holds after deployment, and every public function of the project keeps it, whoever calls it and with any arguments. So
   do the passing of time and the deployment of the project's other contracts. This also covers contracts that are given as a trait, and
   those outside the project that are called on the way and call back.
-- **Broken:** in the model, these calls lead to a state in which it isn't true. They come from trying short random runs. The VM can still
-  differ, mostly for calls that come back to a function that is still running, which it refuses. The answer then says so.
+- **Broken:** in the model, these calls lead to a state in which it isn't true. They come from a search that prefers the functions
+  that change what the property looks at, and what those need first. It also lets time pass. For a contract that users bring, such as a token,
+  it may use a simple one of its own, called `stand-in-…`. With `--json`, `standIns` has its source. The VM can still differ, mostly for
+  calls that come back to a function that is still running, which it refuses. The answer then says so.
 - **Don't know:** neither worked. It names the function for which the proof failed, and the case. It also lists the contracts that the project
   lacks. Adding them can help.
 
@@ -210,6 +215,8 @@ A property without "Lean confirms it" is proved as before, but Lean couldn't fol
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
 confirmation. Properties that start with `test-`, and those about sums, aren't written for Lean yet.
 
+With `--json`, each proved property has `"lean": true` if Lean confirmed it, and `false` if not, or if you didn't ask.
+
 ### In CI
 
 `clarity prove` exits with 0 if nothing is broken, also when it doesn't know. It exits with 1 if a property is broken, a contract can't be
@@ -245,7 +252,8 @@ see that nothing happens.
 - **Proved:** no one can make the test fail, whatever its arguments, from any state that the proved `invariant-` properties allow. If "don't
   know" names a state that can't come about, write an `invariant-` that says so.
 - An abort in a public function that the test calls ends the test, and is no failure: the VM undoes that call. An abort in the test's own code
-  is one, so rule out sums that are too large with `(ok false)`.
+  is one. If it can only come from a number that is too large, the answer names it: "proved, unless a number in the test is too large". With `--json`
+  that is `proved-unless`. To rule such numbers out, return `(ok false)` for them.
 - A test with a loop in its own code can't be proved.
 - To break a test, `clarity prove` only tries the functions of its own contract as `any-call`, and only accounts run it.
 
@@ -261,7 +269,7 @@ defaultTargets = ["Proofs"]
 [[require]]
 name = "lean-clarity"
 git = "https://github.com/jakob-btc/lean-clarity"
-rev = "v0.4.0" # a fixed version, since an update can break proofs
+rev = "v0.4.1" # a fixed version, since an update can break proofs
 
 # Rebuild the proofs when a contract changes.
 [[input_dir]]

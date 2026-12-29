@@ -57,16 +57,16 @@ limit decides only whether there is an answer: one found at some depth is the an
 
 ## Real contracts
 
-`harness/corpus.json` lists 1,044 contracts from mainnet: some chosen at random, and what those use. The loader accepts 1,036 of them.
+`harness/corpus.json` lists 1,044 contracts from mainnet: some chosen at random, and what those use. The loader accepts 1,040 of them.
 
-872 have functions that can be called. `scripts/corpus.sh` made 31,625 random calls to 729 of these, with everything they use deployed as
+872 have functions that can be called. `scripts/corpus.sh` made 33,055 random calls to 761 of these, with everything they use deployed as
 well. The model gave the VM's result, events, transfers, variables and balances each time. Two more runs with other calls had no
-difference either. The other 143 were left out:
+difference either. The other 111 were left out:
 
 | Contracts | Why |
 | --- | --- |
 | 89 | They use a contract that isn't on the list |
-| 38 | The loader refuses them, or something they use. [See below](#known-differences-from-the-vm) for what it doesn't support |
+| 6 | The loader refuses them, or something they use. [See below](#known-differences-from-the-vm) for what it doesn't support |
 | 16 | Their deployment fails on the simulator |
 
 About a third of the calls to public functions succeed. Most others end in an error of the contract's own, so this says less about code
@@ -75,22 +75,21 @@ that is hard to reach. Map entries and NFT owners are compared only through what
 contract that the network has retired, and 7 pass a contract the wrong number of arguments. The contracts run at testnet addresses, since
 the simulator is a testnet, and the network's own contracts for names and stacking start with the variables that the simulator reports.
 
-`clarity check` gives answers for 1,037 of the contracts, 6,725 public functions, in 20 seconds. What it says of whose money a function can move
-isn't proven, so `scripts/corpus.sh` compares it with 7,813 successful calls. None contradicts it. In 75 cases a contract or someone else than
-the signer paid, and 67 times the answer named them, once only as "an address from an argument". The other 8 go through a contract that the
-caller names, and there the answer is that it can't tell. This doesn't test which settings a function chooses, or the list of places to look.
+`clarity check` gives answers for 1,040 of the contracts, 6,767 public functions, in 20 seconds. What it says of whose money a function can move
+isn't proven, so `scripts/corpus.sh` compares it with 7,883 successful calls. None contradicts it. In 120 cases a contract or someone else than
+the signer paid, and the answer covered each of them. This doesn't test which settings a function chooses, or the list of places to look.
 
-`clarity explore` lists the ways to end of each of those 6,725 functions. For 4,668 of them the list is complete, along with those of the functions it
-refers to: none of these has a `not followed` line. Another 973 are complete apart from calls to a contract that the caller names.
-`scripts/explore.sh` compares it with the calls above. For 31,601 of them exactly one listed outcome applies, and it has the result, the storage and,
+`clarity explore` lists the ways to end of each of those 6,767 functions. For 5,540 of them this list is complete, though a function that it refers
+to may have a `not followed` line of its own. Another 686 only leave out what a contract that the caller names does.
+`scripts/explore.sh` compares it with the calls above. For 33,045 of them exactly one listed outcome applies, and it has the result, the storage and,
 where the list gives them all, the movements that the VM had. For this, the interpreter runs what the list shows as one step, such as a loop. In the
-other 19, something that isn't known decides. None contradicts it.
+other 10, something that isn't known decides. None contradicts it.
 
 `clarity prove` was tried on 28 simple properties of the bank example and seven of these contracts, written down before it was. It proved 17,
 and broke 9 with calls that the official VM confirms. For 2 it doesn't know.
 
 In a second trial, others wrote 64 properties without knowing the tool: 40 for ten contracts drawn at random, and 24 for two larger systems.
-It now proves 24 and breaks 12. For 24 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
+It now proves 24 and breaks 13. For 23 it doesn't know, and one contract with 4 doesn't load. No answer contradicts what the authors expected.
 The tool was improved after the first run, which answered 26 of them, so expect less on your own contracts.
 
 A third trial took twelve other projects and 64 new properties, among them sums and tests, and was run once, without improving the tool for it:
@@ -141,7 +140,8 @@ contracts, or of another order. For these, there is only what `clarity prove` sa
 - Values of `define-fungible-token`'s maximum supply that depend on the state.
 - A call through a trait if the world lacks the contract that defines the trait, unless the contract called has `impl-trait` for it.
 - One variable name that stands for several traits in the same function, or for a trait that only another contract's result tells.
-- `default-to` where the default has other fields than the value.
+- Tuples with different fields, from `if` or `default-to`, that are stored, compared, put into a list or given to a function, or that a function
+  returns whose name is in one of the project's traits.
 - `map` over several sequences, `at-block`, and `from-consensus-buff?` for principals and tuples while a contract is deployed. They worked otherwise in earlier epochs.
 - `from-consensus-buff?` for a tuple with a field that the type doesn't have, if that field holds a list of unlike items or over
   100,000 bytes. The VM drops the field, but may refuse it first.

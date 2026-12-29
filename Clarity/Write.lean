@@ -68,15 +68,6 @@ def quiet (w : World) (cells : List Cell) (act : Bool) : List Fn := Id.run do
     fns := less
   return fns
 
-partial def shape : Shape → String
-  | .uint => "uint" | .int => "int" | .bool => "bool" | .principal => "principal" | .trait _ => "principal"
-  | .buff n => s!"(buff {n})" | .ascii n => s!"(string-ascii {n})" | .utf8 n => s!"(string-utf8 {n})"
-  | .opt t => s!"(optional {shape t})" | .resp t u => s!"(response {shape t} {shape u})" | .list n t => s!"(list {n} {shape t})"
-  | .nil => "" | .field n t r => "{ " ++ ", ".intercalate (fields (.field n t r)) ++ " }"
-where fields : Shape → List String
-  | .field n t r => s!"{n}: {shape t}" :: fields r
-  | _ => []
-
 def sameFn (f g : FnDef) : Bool := reprStr f == reprStr g
 
 structure File where
