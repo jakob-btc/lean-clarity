@@ -84,3 +84,9 @@
 ;; an older contract acting as itself, seen from outside
 (define-public (via-legacy (a uint) (to principal))
   (restrict-assets? .legacy ((with-stx u10)) (try! (contract-call? .legacy pay-out a to))))
+
+;; amounts that only some calls have
+(define-public (pay-fee (a uint) (fee (optional uint)) (to principal))
+  (match fee f (stx-transfer? (+ a f) tx-sender to) (stx-transfer? a tx-sender to)))
+(define-public (pay-share (a uint) (parts uint) (to principal))
+  (if (is-eq parts u0) (stx-transfer? u5 tx-sender to) (stx-transfer? (+ u5 (/ a parts)) tx-sender to)))

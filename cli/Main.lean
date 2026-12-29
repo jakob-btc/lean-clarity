@@ -377,7 +377,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
     | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs, _) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
   let confirmed (q : Prove.Property) : Bool := match checked with | some (.ok l) => l.any fun r => r.self = q.self && r.called = q.called | _ => false
-  let number (q : Prove.Property) (t : Explore.T) : String := (Show.term { names with self := q.self } t).replace s!"{q.called} " ""
+  let number (q : Prove.Property) (t : Explore.T) : String := ((Show.term { names with self := q.self } t).replace s!"{q.name} " "").replace s!"{q.called} " ""
   let helpers (q : Prove.Property) : List Prove.Helper := ((helped.find? (·.1.name = q.name)).map (·.2.1)).getD []
   let with_ (q : Prove.Property) : List (String × Lean.Json) := match helpers q with
     | [] => []

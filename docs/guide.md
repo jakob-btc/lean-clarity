@@ -136,6 +136,8 @@ market
 
 - **List all of them, and deny everything else.** Burned tokens count as sent. `current-contract` is the contract itself.
 - **`exactly`** means the same amount in every call that succeeds. Otherwise it says `at most`. An item that only leaves in some cases `may` be sent.
+- **`the largest of`** lists the amounts of different ways to succeed. Leave out one that can't be worked out, such as a quotient by zero or what
+  is in an entry that isn't there: it belongs to another way. If that leaves none, leave out the whole line.
 - **`read before signing`** marks amounts that depend on storage or balances. Read them for the block you sign at. Someone else's call may
   come first and change them, so your app has to choose a margin, and for what a pool sends you, the least that you accept.
 - **`add up`** names two payers that can be the same address. The chain then counts what they send together.

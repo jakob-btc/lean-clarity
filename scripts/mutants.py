@@ -249,6 +249,10 @@ PAYING = [
     ("pay: a loop pays once", "unless s.expr matches .call .. | .callContract .. do throw", "unless true do throw", "partial def bill"),
     ("pay: what isn't followed can be written down", "if ts.any T.isDark then", "if false then", "partial def paymentsWith"),
     ("pay: the caller of a transaction may be a contract", "exploreWith w p f 60000 short direct direct", "exploreWith w p f 60000 short direct", "partial def paymentsWith"),
+    ("pay: a larger amount may have no value", ".all a.needs.contains)", ".all fun _ => true)", "def T.within"),
+    ("pay: a called function that pays nothing still adds an amount", "num 0 :: ys", "ys", "partial def bill"),
+    ("pay: a burn leaves the supply for a called function", ".set .stx .. | .unseen _", ".unseen _", "partial def T.inPlace"),
+    ("pay: nobody is told that two payers are one", "| none, some (.principal (.contract ..)) => a != sender", "| none, some (.principal _) => a != sender", "def maybeSame"),
     ("pay: storage never changes", "| .read .. => true\n  | .op o => fromChain o", "| .read .. => false\n  | .op o => fromChain o", "partial def T.changes"),
 ]
 

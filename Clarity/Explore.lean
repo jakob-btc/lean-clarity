@@ -487,7 +487,7 @@ structure Path where
   store : Store := {}
   /-- The steps on it that have a section of their own, or aren't followed. Each may also abort. -/
   steps : List Nat := []
-  /-- What set off the abort at its end. -/
+  /-- What set off the abort at its end: the built-in's own question if it is `quiet`, or else the last condition before it. -/
   trigger : Option Fact := none
 
 inductive End where
@@ -715,7 +715,7 @@ def value (p : Path) (t : T) : M Ends := return [(p, .val t)]
 def leave (p : Path) (t : T) : M Ends := return [(p, .ret t)]
 /-- If `c` was no question, the last condition before it led here. -/
 def stop (p : Path) (e : Err) (c : T := yes) : M Ends :=
-  return [({ p with trigger := if c.val.isNone then some { t := c, holds := true } else p.facts.find? (!·.quiet) }, .abort e)]
+  return [({ p with trigger := if c.val.isNone then some { t := c, holds := true, quiet := true } else p.facts.find? (!·.quiet) }, .abort e)]
 
 /-- Go on with both, as far as they are possible. -/
 def both (p : Path) (c : T) (a b : Path → M Ends) (quiet : Bool := false) : M Ends := do

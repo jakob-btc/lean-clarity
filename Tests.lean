@@ -530,6 +530,13 @@ def limited (src : String) (args : List (String × Value)) (boss : Principal) : 
 #guard suggests "(define-public (f (a uint) (b uint)) (if (> a u9) (stx-transfer? a tx-sender .x) (stx-transfer? b tx-sender .x)))" ["tx-sender  sends at most  the largest of a, b STX"]
 #guard suggests "(define-public (f (a uint)) (if (> a u9) (stx-transfer? a tx-sender .x) (stx-transfer? (+ a u1) tx-sender .x)))" ["tx-sender  sends at most  (+ a u1) STX"]
 #guard suggests "(define-public (f (i uint)) (begin (is-ok (nft-burn? item i tx-sender)) (nft-transfer? item u1 tx-sender .x)))" ["tx-sender  sends     u1 item", "tx-sender  may send  i item"]
+-- the larger amount isn't there in every case, so the smaller one stays
+#guard suggests "(define-map fee uint uint) (define-public (f (k uint) (a uint)) (match (map-get? fee k) x (stx-transfer? (+ a x) tx-sender .q) (stx-transfer? a tx-sender .q)))"
+  ["tx-sender  sends at most  the largest of (+ a (unwrap-panic (map-get? fee k))), a STX  (read before signing)"]
+#guard suggests "(define-public (f (x uint) (y uint)) (if (is-eq y u0) (stx-transfer? u5 tx-sender .q) (stx-transfer? (+ u5 (/ x y)) tx-sender .q)))"
+  ["tx-sender  sends at most  the largest of u5, (+ (/ x y) u5) STX"]
+#guard suggests "(define-map fee uint uint) (define-public (f (k uint) (a uint)) (if (> a u9) (stx-transfer? a tx-sender .q) (stx-transfer? (+ a (default-to u0 (map-get? fee k))) tx-sender .q)))"
+  ["tx-sender  sends at most  (+ a (default-to u0 (map-get? fee k))) STX  (read before signing)"]
 -- the address that pays is the caller, by the contract's own check, and a transaction has no other caller
 #guard suggests "(define-public (f (a uint) (from principal)) (begin (asserts! (is-eq from tx-sender) (err u4)) (ft-transfer? t a from .x)))" ["tx-sender  sends exactly  a t"]
 #guard suggests "(define-public (f (a uint)) (begin (try! (ft-burn? t a contract-caller)) (ft-burn? t a tx-sender)))" ["tx-sender  sends exactly  (+ a a) t"]
@@ -548,6 +555,11 @@ def pays (call : String) : List String := paidInSteps s!"(define-data-var price 
 #guard pays "(var-set price u2) (pay a u1)" == ["tx-sender  sends at most  (+ a u2) STX"]
 #guard pays "(as-contract? ((with-all-assets-unsafe)) (try! (pay a u1)))" == ["current-contract  sends at most  (+ a (var-get price)) STX  (read before signing)"]
 #guard pays "(try! (pay a u1)) (var-set price a) (pay a u1)" == ["tx-sender  sends at most  (+ a (var-get price) a a) STX  (read before signing)"]
+#guard paidInSteps "(define-map fee uint uint) (define-private (g (k uint)) (match (map-get? fee k) x (stx-transfer? x tx-sender .q) (ok true)))
+    (define-public (f (k uint) (a uint)) (begin (try! (g k)) (stx-transfer? a tx-sender .q)))" ==
+  ["tx-sender  sends at most  the largest of a, (+ a (unwrap-panic (map-get? fee k))) STX  (read before signing)"]
+#guard paidInSteps "(define-private (g) (stx-transfer? (/ stx-liquid-supply u9) tx-sender .q)) (define-public (f) (begin (try! (stx-burn? u7 tx-sender)) (g)))" ==
+  ["no suggestion: what it pays depends on a step that isn't followed"]
 -- what fails moves nothing
 #guard suggests "(define-public (g) (begin (try! (stx-transfer? u5 tx-sender .x)) (err u1))) (define-public (f) (ok (is-ok (g))))" ["nothing moves"]
 #guard suggests "(define-public (f) (begin (try! (stx-transfer? u5 tx-sender .x)) (if true (err u1) (ok u1))))" ["it never succeeds"]
@@ -563,6 +575,8 @@ def twoPayers := "(define-fungible-token t) (define-data-var boss principal tx-s
   (define-public (f (a uint) (b uint)) (begin (try! (ft-transfer? t a tx-sender .x)) (ft-transfer? t b (var-get boss) .x)))"
 #guard suggests ((twoPayers.replace "(define-fungible-token t)" "").replace "(define-data-var boss principal tx-sender)" "")
   ["tx-sender       sends exactly  a t", "(var-get boss)  sends exactly  b t  (read before signing)", "if (var-get boss) is tx-sender, add up what both send of t"]
+#guard suggests "(define-public (f (a uint) (b uint)) (begin (try! (ft-transfer? t a tx-sender .x)) (ft-transfer? t b 'SP000000000000000000002Q6VF78 .x)))"
+  ["tx-sender                       sends exactly  a t", "'SP000000000000000000002Q6VF78  sends exactly  b t", "if 'SP000000000000000000002Q6VF78 is tx-sender, add up what both send of t"]
 #guard limited twoPayers [("a", .uint 3), ("b", .uint 4)] (.standard 7) = [(7, true)]
 #guard limited twoPayers [("a", .uint 3), ("b", .uint 4)] (.standard 8) = [(3, true), (4, true)]
 

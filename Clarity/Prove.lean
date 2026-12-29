@@ -849,8 +849,11 @@ def chains (s : Setting) (q : Property) : Bool :=
     return (← possible s (q.needs s.w) q [(a, true), (b, true), (c, false)] two [[], one]).isNone
   (go.run { fuel := budget, next := 3 }).1
 
-/-- The number that is too large, and the largest that it can be, if this is what the condition says. -/
-def tooLarge (f : Fact) : Option (T × Int) := match f.t.head, f.t.args, f.holds with
+/-- Is part of it left out, because all of it is longer than anyone would read? -/
+partial def T.hasAlias (t : T) : Bool := t.head matches .alias _ || t.args.any T.hasAlias
+
+/-- The number that is too large, and the largest that it can be, if this is what set off the abort. It has to be possible to write it down. -/
+def tooLarge (f : Fact) : Option (T × Int) := if !f.quiet || T.hasAlias f.t then none else match f.t.head, f.t.args, f.holds with
   | .op .lt, [most, n], true => if n.val.isSome then none else match most.val with
     | some (.uint m) => if m = maxUint || m = 2 ^ 127 - 1 then some (n, m) else none
     | some (.int m) => if m = maxInt then some (n, m) else none
@@ -901,11 +904,13 @@ def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any
         match (if e matches .abort .overflow then p.trigger.bind tooLarge else none) with
         | some n => if !over.contains n then over := over ++ [n]
         | none => return (.error m, false)
-    -- if it can't end in another way, then nothing was shown
+    -- if it can't end in another way, or only with `(ok false)` for a case that doesn't count, then nothing was shown
     if !over.isEmpty then
       let mut ends := false
       for (p, e) in rs do
-        if !ends && !(e matches .abort _) then ends := (← possible s there q (p.facts.map Lit.ofFact) p.store.log [[]]).isSome
+        let some t := (match e with | .val t | .ret t => some t | .abort _ => none) | continue
+        let counts : List Lit := if (innerT t).type = some .bool then [(innerT t, true)] else []
+        if !ends then ends := (← possible s there q (p.facts.map Lit.ofFact ++ counts) p.store.log [[]]).isSome
       if !ends then return (.error [], false)
     return (.ok { over, parts, also }, false)
   return (go.run { fuel := budget }).1

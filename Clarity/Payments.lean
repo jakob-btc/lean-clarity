@@ -57,10 +57,28 @@ partial def tidy (t : T) : T :=
   let s := if more.isEmpty && 0 ≤ l.const then whole (side 1) l.const else opT .sub [whole (side 1) l.const, whole more (-l.const)]
   if s.size < t.size then s else t
 
-/-- Is `a` never more than `b`? Only if that shows at once. -/
+/-- The parts that may have no value, such as what is in an entry that isn't there, a quotient by zero or a negative difference. -/
+partial def T.partials (t : T) : List T := match t.head, t.args with
+  | .lit _, _ | .input _, _ => []
+  -- an optional value is looked into only if it is there
+  | .ite, [c, a, b] => c.partials ++ (a.partials.filter fun x => !(x.head matches .inner && x.args.any (isSomeT · == c))) ++ b.partials
+  | .op .div, [a, b] | .op .mod, [a, b] => (if b.val.any fun | .uint n => n != 0 | _ => false then [] else [t]) ++ a.partials ++ b.partials
+  | .read .., as | .tuple _, as | .and, as | .or, as => as.flatMap T.partials
+  | .op o, as => (if o matches .add | .mul | .get _ | .mkSome | .mkOk | .mkErr | .isSome | .isNone | .isOk | .isErr | .isEq | .not | .lt | .le | .merge | .mkList | .len | .defaultTo || fromChain o then [] else [t])
+    ++ as.flatMap T.partials
+  | _, as => t :: as.flatMap T.partials
+
+/-- What has a value if `t` has one. -/
+partial def T.needs (t : T) : List T := t :: match t.head, t.args with
+  | .ite, c :: _ | .and, c :: _ | .or, c :: _ => c.needs
+  | _, as => as.flatMap T.needs
+
+/-- Is `a` never more than `b`, and does `b` have a value whenever `a` has? Only if that shows at once. -/
 def T.within (a b : T) : Bool :=
   let l := (linear b).add (linear a) (-1)
-  a == b || 0 ≤ l.const && l.terms.all fun (t, c) => 0 ≤ c && t.type = some .uint
+  a == b || 0 ≤ l.const && (l.terms.all fun (t, c) => 0 ≤ c && t.type = some .uint) &&
+    -- a difference that isn't less than `a` isn't negative
+    ((if b.head = .op .sub then b.args.flatMap T.partials else b.partials).all a.needs.contains)
 
 def largest (ts : List T) : List T := ts.foldl (init := []) fun l t => if l.any (t.within ·) then l else l.filter (!·.within t) ++ [t]
 
@@ -76,6 +94,8 @@ partial def T.inPlace (t : T) (args : List (String × T)) (log : List Entry) : T
     match cell with
     | some c => readCell { store := { log } } c as.head? o t.type
     | none => if log.isEmpty then app t.head as t.type else app (.unknown 0 "after a step") as t.type
+  -- a burn lowers it
+  | .op .stxSupply, _ => if log.any (fun | .set .stx .. | .unseen _ => true | .blur _ cs => cs.contains .stx | _ => false) then app (.unknown 0 "after a step") [] t.type else t
   | .op o, _ => opT o as
   | .tuple ns, _ => tupleT (ns.zip as)
   | .inner, [a] => innerT a
@@ -145,6 +165,9 @@ partial def paymentsWith (w : World) (p : Principal) (f : String) (short : Optio
   let list := match bills with
     | [] => []
     | b :: bs => bs.foldl Bill.or b
+  let list := list.map fun q => { q with much := match q.much with
+    | .sum (x :: y :: xs) exact => .sum ((x :: y :: xs).filter (· != num 0)) exact
+    | m => m }
   for q in list do
     let ts := q.payer :: match q.much with | .sum xs _ => xs | .item i _ => [i]
     if ts.any T.isDark then throw ⟨"what it pays depends on a step that isn't followed", false⟩
@@ -170,7 +193,10 @@ partial def bill (w : World) (e : Explored) (short : Option Nat) (depth : Nat) (
       for x in part.list do
         let put (t : T) := t.inPlace args s.log
         out := out.add ⟨x.asset, who (put x.payer), match x.much with
-          | .sum xs exact => .sum (largest (xs.map (tidy ∘ put))) exact
+          | .sum xs exact =>
+            let ys := xs.map (tidy ∘ put)
+            -- it may pay nothing, and then there may be no such amount to add
+            .sum (largest (if !exact && ys.any (!·.partials.isEmpty) then num 0 :: ys else ys)) exact
           | .item i always => .item (put i) always⟩
   return out
 
@@ -208,6 +234,12 @@ def maybeSame (a b : T) : Bool := match a.val, b.val with
 inductive Limit where
   | amount (a : Asset) (payer : Principal) (n : Nat) (exact : Bool)
   | item (a : Asset) (payer : Principal) (which : Value) (always : Bool)
+
+/-- Two payers of a token that are one address for these inputs, though `maybeSame` rules it out. -/
+def missed (ps : List Payment) (i : Inputs) : Bool := ps.any fun a => ps.any fun b =>
+  a.asset = b.asset && a.payer != b.payer && !maybeSame a.payer b.payer && match a.payer.value i, b.payer.value i with
+    | some x, some y => x == y
+    | _, _ => false
 
 /-- What these payments come to for given inputs, with those of one address added up. An amount that can't be worked out belongs to a way to
 end that these inputs don't lead to. -/

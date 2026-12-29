@@ -17,3 +17,11 @@
 ;; no sum is too large here, or it always is
 (define-private (test-unclear-less (x uint)) (let ((left (- (var-get n) x))) (ok (asserts! (<= left (var-get n)) (err u1)))))
 (define-private (test-unclear-always) (let ((more (+ u340282366920938463463374607431768211455 (+ u1 (var-get n))))) (ok (asserts! (> more u0) (err u1)))))
+;; every case that counts is too large, or it's a sum that has nothing to do with `x`
+(define-private (test-unclear-discard (x uint)) (begin (asserts! (> x u0) (ok false)) (ok (asserts! (> (+ x u340282366920938463463374607431768211455) u0) (err u1)))))
+(define-private (test-unclear-guard (x uint)) (begin (asserts! (> x u170141183460469231731687303715884105727) (ok false)) (ok (asserts! (> (+ u340282366920938463463374607431768211455 u1) u0) (err u1)))))
+;; the number is too long to say what it is
+(define-private (mix (v uint)) (bit-xor v (bit-or v u1)))
+(define-private (test-unclear-long (x uint)) (let ((y (+ (mix (mix (mix (mix (mix (mix (mix (mix (mix (mix x)))))))))) u1))) (ok (asserts! (> y u0) (err u1)))))
+;; one that is discarded doesn't stop the others from counting
+(define-private (test-unless-discard (x uint)) (begin (asserts! (> x u0) (ok false)) (ok (asserts! (> (+ x u1) u0) (err u1)))))

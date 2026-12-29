@@ -85,7 +85,7 @@ to may have a `not followed` line of its own. Another 615 only leave out what a 
 where the list gives them all, the movements that the VM had. For this, the interpreter runs what the list shows as one step, such as a loop. In the
 other 10, something that isn't known decides. None contradicts it.
 
-`clarity post-conditions` was tried on the same 6,767 functions. 2,396 of them are seen to pay something, and it makes a suggestion for 1,335 of
+`clarity post-conditions` was tried on the same 6,767 functions. 2,396 of them are seen to pay something, and it makes a suggestion for 1,331 of
 these, 56%. For another 1,173 it isn't known whether they pay, mostly because they call a contract that the caller names or that isn't on the
 list. In the calls above, 158 functions paid something, and 114 of them have a suggestion. `scripts/post-conditions.sh` checks the answers against the 6,898
 successful calls that have one, even if it is that nothing moves: the chain would have refused none. Of the 1,317 amounts, 1,107 are exactly what was sent, and 210 are higher.

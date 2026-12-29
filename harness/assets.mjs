@@ -34,6 +34,7 @@ const gens = {
   restricted: () => [few(), few(), p(who())], "restricted-item": () => [item(), item(), p(who())], "restricted-other": () => [p(who()), few(), p(who())],
   "restricted-exit": () => [few(), few(), p(who())], "restricted-abort": () => [few(), few(), p(who())], nested: () => [few(), few(), few(), p(who())],
   "via-legacy": () => [u(upTo(20n)), p(who())],
+  "pay-fee": () => [few(), pick([Cl.none(), Cl.some(few())]), p(who())], "pay-share": () => [few(), u(upTo(3n)), p(who())],
 };
 const old = {
   "pay-out": () => [amount(), p(pick([legacy, ...users]))], "owner-only": () => [few()], "as-who": () => [], kept: () => [few()], note: () => [],

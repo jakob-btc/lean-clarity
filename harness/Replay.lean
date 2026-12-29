@@ -281,9 +281,11 @@ def tryPayments (w : World) (c : Principal) (f : String) (fd : FnDef) (args : Li
   paying.set <| some <| match told with
     | .error _ => { x with without := x.without + 1 }
     | .ok t =>
-      let limits := Explore.limits t.list { args := fd.params.zip args, sender, caller := sender, state := s }
+      let inputs : Explore.Inputs := { args := fd.params.zip args, sender, caller := sender, state := s }
+      let limits := Explore.limits t.list inputs
       let x := { x with told := note x.told }
       if !t.succeeds then { x with bad := s!"{c.text}.{f}: it says that it never succeeds" :: x.bad } else
+      if Explore.missed t.list inputs then { x with bad := s!"{c.text}.{f}: it doesn't say that two payers can be one address" :: x.bad } else
       match Explore.refuses limits went with
       | some why => { x with bad := s!"{c.text}.{f}: {why}" :: x.bad }
       | none =>

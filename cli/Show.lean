@@ -17,6 +17,8 @@ structure Names where
   given : List (T × String) := []
   /-- Write every number out, as a source needs it. -/
   exact : Bool := false
+  /-- Write every item of a list out. -/
+  full : Bool := false
 
 def pad (n : Nat) (s : String) : String := s.pushn ' ' (n - s.length)
 def paren (l : List String) : String := s!"({" ".intercalate l})"
@@ -41,7 +43,7 @@ partial def value (y : Names) : Value → String
   | .ok v => paren ["ok", value y v]
   | .err v => paren ["err", value y v]
   | .tuple fs => s!"\{{", ".intercalate (fs.map fun (n, v) => s!"{n}: {value y v}")}}"
-  | .list vs => paren ("list" :: ((vs.take 12).map (value y) ++ if 12 < vs.length then [s!"… {vs.length} items"] else []))
+  | .list vs => paren ("list" :: ((if y.full then vs else vs.take 12).map (value y) ++ if !y.full && 12 < vs.length then [s!"… {vs.length} items"] else []))
 
 def pure : PureOp → String
   | .toInt => "to-int" | .toUint => "to-uint" | .bitAnd => "bit-and" | .bitOr => "bit-or" | .bitXor => "bit-xor" | .bitNot => "bit-not"
@@ -281,6 +283,7 @@ def lines (short : Principal → String) (self : Principal) (e : Explored) : Lis
 /-- Everything, also what the text leaves out: the whole way to each abort. -/
 def json (short : Principal → String) (self : Principal) (e : Explored) : Lean.Json :=
   let (y, names) := naming short self e
+  let y := { y with full := true }
   let list (l : List String) : Lean.Json := .arr (l.map .str).toArray
   let one (o : Outcome) : Lean.Json := .mkObj <| (match o.result with
       | .abort r => [("aborts", .str (errName r)), ("trigger", list (o.triggers.map fun | some f => fact y f.t f.holds | none => "always").eraseDups)]
@@ -327,6 +330,7 @@ def paymentsJson (short : Principal → String) (self : Principal) : Except Stri
   | .error why => .mkObj [("noSuggestion", .str why)]
   | .ok x =>
     let (y, names) := naming short self x.from_
+    let y := { y with full := true }
     let list (l : List String) : Lean.Json := .arr (l.map .str).toArray
     let full : Asset → String | .stx => "STX" | .ft p t | .nft p t => s!"{p.text}::{t}"
     let one (p : Payment) : Lean.Json := .mkObj <| [("payer", .str (term y p.payer)), ("asset", .str (full p.asset)), ("readBeforeSigning", .bool p.changes)] ++ match p.much with
