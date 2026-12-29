@@ -85,7 +85,7 @@ async function check(a, totals = {}) {
     sim.setEpoch("4.1");
     // as in the model: all who call have STX, and the first one asks
     const people = [...a.accounts, ...a.calls.map((c) => c.sender), ...(a.test ? [a.test.sender] : [])].filter((s) => !s.includes(".") && s !== sim.deployer);
-    for (const who of new Set(people)) sim.transferSTX(1000000000000n, who, sim.deployer);
+    for (const who of new Set(people)) sim.mintSTX(who, 100000000000000n);
     const [some] = sim.getAccounts().values();
     for (const [i, c] of a.calls.entries()) {
       if (sim.blockHeight < c.height - 1) sim.mineEmptyBlocks(c.height - 1 - sim.blockHeight);
