@@ -118,6 +118,32 @@ its own contract, for someone else; the lists of functions under `see also` hold
 
 Without `--function` it lists every public function. The option can be repeated, and then also takes read-only and private functions.
 
+## Suggest post-conditions
+
+**Experimental.** [Post-conditions](https://docs.stacks.co/post-conditions/overview) are the limits that a wallet shows before you sign: who may send how much. If a call goes beyond
+them, the chain undoes it. This works out what a function sends whenever it succeeds:
+
+```bash
+clarity post-conditions --function market.buy Clarinet.toml
+```
+
+```text
+market
+  (buy id)
+    tx-sender         sends exactly  (get price (unwrap-panic (map-get? listings id))) STX  (read before signing)
+    current-contract  sends          id item
+```
+
+- **List all of them, and deny everything else.** Burned tokens count as sent. `current-contract` is the contract itself.
+- **`exactly`** means the same amount in every call that succeeds. Otherwise it says `at most`. An item that only leaves in some cases `may` be sent.
+- **`read before signing`** marks amounts that depend on storage or balances. Read them for the block you sign at. Someone else's call may
+  come first and change them, so your app has to choose a margin, and for what a pool sends you, the least that you accept.
+- **`add up`** names two payers that can be the same address. The chain then counts what they send together.
+- **`no suggestion`** comes with the reason. Most often the function calls a contract that the caller names, or pays in a loop.
+
+It says what the contract does, not whether that is fair: a contract that takes everything gets a suggestion that allows it. It doesn't cover
+STX that are locked for stacking, which have conditions of their own. Nothing here is proven, but it is [compared with the VM](model.md#real-contracts).
+
 ## Try to prove a property without Lean
 
 **Experimental.** Write a property as a read-only function whose name starts with `invariant-`, as for the fuzzer Rendezvous. It must

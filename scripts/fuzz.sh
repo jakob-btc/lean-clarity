@@ -9,3 +9,4 @@ record harness/out/fuzz < <(for i in $(seq "$first" $((first + seeds - 1))); do 
 grep -hE '^(seed|calls:|  (refused|unknown))' harness/out/fuzz/*.log
 replay harness/out/fuzz/*.json
 scripts/explore.sh harness/out/fuzz/*.json
+scripts/post-conditions.sh harness/out/fuzz/*.json

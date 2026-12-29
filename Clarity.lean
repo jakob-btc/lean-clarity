@@ -11,6 +11,7 @@ import Clarity.Effects
 import Clarity.Guards
 import Clarity.Report
 import Clarity.Explore
+import Clarity.Payments
 import Clarity.Prove
 import Clarity.StandIn
 import Clarity.Break

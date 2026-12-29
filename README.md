@@ -11,8 +11,9 @@ contract breaks a proved property, the build fails.
 - **Parser and interpreter** for Clarity 1 to 7, with every built-in function.
 - **Answers without writing proofs**: `clarity check Clarinet.toml` says who can call each public function of your project,
   whose money it can move and what it can change, and [where to look first](docs/guide.md#look-at-your-contracts-first).
-- **Two experimental commands**, also without writing proofs: `clarity explore` lists [every way a function can
-  end](docs/guide.md#see-every-way-a-function-can-end), and `clarity prove` tries to [prove or break a property written in
+- **Three experimental commands**, also without writing proofs: `clarity explore` lists [every way a function can
+  end](docs/guide.md#see-every-way-a-function-can-end), `clarity post-conditions` [suggests
+  post-conditions](docs/guide.md#suggest-post-conditions), and `clarity prove` tries to [prove or break a property written in
   Clarity](docs/guide.md#try-to-prove-a-property-without-lean). These programs are tested, not proven, but Lean can
   [check what `clarity prove` proves](docs/guide.md#have-lean-check-the-answer).
 - **Proof tactics** that run a contract on unknown inputs and split on every way it can end.

@@ -27,6 +27,7 @@ structure Options where
   json : Bool := false
   explore : Bool := false
   prove : Bool := false
+  payments : Bool := false
   runs : Option Nat := none
   /-- Only these functions, each as `contract.function` or by its name alone. -/
   only : List String := []
@@ -39,6 +40,7 @@ def version := "0.4.1"
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
        clarity prove   [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
+       clarity post-conditions [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
        clarity --lean  [--deployer SP…] [--clarity 1-7] <Clarinet.toml | contract.clar …>
 
 check says which contracts the model can run, and for each public function who can call it, whose tokens and STX it can move,
@@ -47,7 +49,8 @@ explore says how each function can end: the results, when each comes about, what
 prove (experimental) tries to show that properties always hold, or to find calls that break them. A property is a read-only function
 whose name starts with invariant-, in the contract or in contract.tests.clar beside contract.clar. It must always return true.
 Or a private one whose name starts with test-, which must never return an error. See https://github.com/jakob-btc/lean-clarity/blob/main/docs/guide.md
-  --function   for explore and --proof: only this one, as contract.function or by its name alone; can be given again for more
+post-conditions (experimental) suggests post-conditions for a transaction that calls a function: who sends which token, and how much.
+  --function   for explore, post-conditions and --proof: only this one, as contract.function or by its name alone; can be given again for more
   --lean       print the start of a proof file for the contracts instead
   --deployer   the address of contracts whose file isn't named after their full address
   --clarity    the version of contracts for which the project names none
@@ -68,6 +71,7 @@ partial def options (o : Options) : List String → Except String Options
   | "--function" :: f :: rest => options { o with only := o.only ++ [f] } rest
   | "check" :: rest => options o rest
   | "explore" :: rest => options { o with explore := true } rest
+  | "post-conditions" :: rest => options { o with payments := true } rest
   | "--runs" :: n :: rest => match n.toNat? with
     | some n => options { o with runs := some n } rest
     | none => .error usage
@@ -230,6 +234,31 @@ def explore_ (o : Options) (world : World) (results : List (Source × Except Str
             IO.println ""
   if o.json then IO.println (Lean.Json.arr all.toArray).pretty
   if !o.only.isEmpty && !found then IO.eprintln "no such function"; return 2
+  return if results.all (·.2.toOption.isSome) then 0 else 1
+
+def payments_ (o : Options) (world : World) (results : List (Source × Except String Contract)) : IO UInt32 := do
+  let mut found := false
+  let mut all : List Lean.Json := []
+  for (s, r) in results do match r with
+    | .error e => if o.json then all := all ++ [.mkObj [("contract", .str s.name), ("error", .str e)]] else IO.println s!"✗ {s.name} ({s.path}): {e}\n"
+    | .ok c =>
+      let y : Style := { world, self := c.id }
+      let fns := c.fns.filter fun (f, fd) => fd.kind = .pub && (o.only.isEmpty || o.only.contains f || o.only.contains s!"{s.name}.{f}")
+      unless fns.isEmpty do
+        found := true
+        let told := (fns.zip (Explore.paymentsAll world c.id (fns.map (·.1)))).map fun ((f, fd), _, x) => (f, fd, x)
+        if o.json then all := all ++ [.mkObj [("contract", .str s.name), ("functions", .mkObj (told.map fun (f, _, x) => (f, Show.paymentsJson y.short c.id x)))]]
+        else
+          IO.println s.name
+          -- those that move nothing need no more than their name
+          let (idle, rest) := told.partition fun (_, _, x) => match x with | .ok x => x.succeeds && x.list.isEmpty | _ => false
+          for (f, fd, x) in rest do
+            IO.println s!"  {Show.paren (f :: fd.params)}"
+            for l in Show.payments y.short c.id x do IO.println l
+          unless idle.isEmpty do IO.println s!"  nothing moves in {", ".intercalate (idle.map (·.1))}"
+          IO.println ""
+  if o.json then IO.println (Lean.Json.arr all.toArray).pretty
+  if !o.only.isEmpty && !found then IO.eprintln "no such public function"; return 2
   return if results.all (·.2.toOption.isSome) then 0 else 1
 
 /-- What Lean said of the proofs: the properties that it confirms, or why there are none. -/
@@ -470,6 +499,7 @@ def main (args : List String) : IO UInt32 := do
       -- public functions for tests aren't deployed, so nobody can call them
       texts := texts ++ [(c.id, s.version.getD 4, (← IO.FS.readFile s.path) ++ "\n" ++ tests.replace "(define-public" "(define-private")]
     return ← prove_ o (results.filterMap (·.2.toOption)) (results.any fun (s, r) => !s.needed && !r.toOption.isSome) texts
+  if o.payments then return ← payments_ o world (results.filter (!·.1.needed))
   if o.explore then return ← explore_ o world (results.filter (!·.1.needed))
   let told := (results.filter (!·.1.needed)).map fun (s, r) => (s, r.map fun (c : Contract) => (({ world, self := c.id } : Style), answers world c))
   let opened := open_ (told.flatMap fun (_, r) => match r with | .ok (_, as) => as.map (·.2) | .error _ => [])

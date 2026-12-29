@@ -567,6 +567,11 @@ where
     | [t] => p.assume t v quiet
     | ts => add (if unit then andT ts else orT ts)
 
+/-- The constant that the path has found `t` to be. -/
+def Path.known (p : Path) (t : T) : Option Value := p.facts.findSome? fun f => match f.t.head, f.t.args with
+  | .op .isEq, [a, b] => if f.holds && a == t then b.val else none
+  | _, _ => none
+
 /-- Drop an `if` that the path has decided. -/
 partial def Path.settle (p : Path) (t : T) : T := match t.head, t.args with
   | .ite, [c, a, b] => match p.decide c with
@@ -978,7 +983,7 @@ def closeAllowed (owner : T) (ks : List Allow) (vs : List T) (before : Store) (e
   if clear then go numbers p else do
     gap "whether an allowance is exceeded"
     let n ← fresh
-    both p (app (.unknown n "an allowance is exceeded") [] (some .bool)) (failed (app (.unknown n "the number of the allowance") [] (some .uint))) (go numbers)
+    both p (app (.unknown n "an allowance is exceeded") [] (some .bool)) (failed (app (.unknown n "the number of the allowance") [] (some .uint))) done
 where
   contract (t : T) : Option Principal := match t.val with | some (.principal p) => some p | _ => none
   text (t : T) : Option String := match t.val with | some (.ascii s) => some s | _ => none
@@ -1048,7 +1053,7 @@ partial def run (h : Here) (e : Expr) (p : Path) : M Ends := do
   | .callContract q f es => runArgs h es p fun p as => callFn h true q f as p
   | .callTrait x t f es => runArgs h es p fun p as => do
     let c := p.settle ((h.env.lookup x).getD (app (.unknown 0 x) []))
-    (match c.val with
+    (match c.val <|> p.known c with
     | some (.principal q) => if q = h.self then stop p .check else callFn h true q f as p
     | _ =>
       let result := ((h.w.contract t.1).bind fun d => (lookup d.decls.traits t.2).bind (lookup · f)).map (·.2)
@@ -1245,14 +1250,14 @@ def Explored.parts (e : Explored) : List (Principal × String) :=
 def Explored.complete (e : Explored) : Bool := e.gaps.isEmpty && !e.cut
 
 /-- Every way in which a call to `f` can end, as far as `fuel` goes. -/
-def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : Option Nat) (outside : Bool := true) : Explored :=
-  -- called from `outside`, neither by the contract itself nor for it
-
+def exploreWith (w : World) (p : Principal) (f : String) (fuel : Nat) (short : Option Nat) (outside : Bool := true) (direct : Bool := false) : Explored :=
+  -- called from `outside`, neither by the contract itself nor for it, and if `direct`, by a transaction and not by another contract
   match w.find p f with
   | none => { outcomes := [], names := [], gaps := ["no such function"], cut := true }
   | some fd =>
     let me := lit (.principal p)
     let args := (fd.params.zip fd.types).map fun (n, t) => app (.input n) [] (some (match t with | .trait _ => .principal | t => t))
+    let caller := if direct then sender else caller
     let h : Here := { w, self := p, sender, caller, short }
     let start : Path := { facts := if fd.kind = .pub && outside then [sender, caller].map fun t => { t := eqT t me, holds := false, quiet := true } else [] }
     let go : M Ends := do

@@ -1,4 +1,4 @@
-import Clarity.Explore
+import Clarity.Payments
 
 /-!
 # What `clarity explore` prints
@@ -290,5 +290,49 @@ def json (short : Principal → String) (self : Principal) (e : Explored) : Lean
       ("calls", list ((o.store.acts.reverse.filter (· matches .call ..)).map (act y)))]
   .mkObj [("complete", .bool e.complete), ("seeAlso", list (e.parts.map fun (p, f) => s!"{p.text}.{f}")), ("notFollowed", list e.gaps), ("stopped", .bool e.cut), ("outcomes", .arr (e.outcomes.map one).toArray),
     ("where", .mkObj (names.map fun (n, t) => (n, .str (term y t true))))]
+
+/-! ## What `clarity post-conditions` prints -/
+
+def verb : Much → String
+  | .sum _ true => "sends exactly" | .sum _ false => "sends at most" | .item _ true => "sends" | .item _ false => "may send"
+def terms : Much → List T
+  | .sum tops _ => tops | .item t _ => [t]
+def _root_.Clarity.Explore.Payment.changes (p : Payment) : Bool := p.payer.changes || (terms p.much).any T.changes
+
+/-- Payers of one token that can turn out to be the same address. -/
+def together (y : Names) (ps : List Payment) : List String :=
+  ((ps.zipIdx.flatMap fun (a, i) => (ps.drop (i + 1)).filterMap fun b =>
+    if a.asset = b.asset && a.payer != b.payer && a.much matches .sum .. && maybeSame a.payer b.payer then
+      some s!"if {term y b.payer} is {term y a.payer}, add up what both send of {asset y a.asset}" else none)).eraseDups
+
+/-- The names that the source gives to parts of these terms, with what each stands for. -/
+def meanings (short : Principal → String) (self : Principal) (x : Payments) : Names × List String :=
+  let (y, names) := naming short self x.from_
+  let named := used y names (x.list.flatMap fun p => p.payer :: terms p.much)
+  (y, named.map fun (n, t) => s!"{n} = {term y t true}")
+
+def payments (short : Principal → String) (self : Principal) : Except String Payments → List String
+  | .error why => [s!"    no suggestion: {why}"]
+  | .ok x => if !x.succeeds then ["    it never succeeds"] else if x.list.isEmpty then ["    nothing moves"] else
+    let (y, where_) := meanings short self x
+    let rows := x.list.map fun p => (term y p.payer, verb p.much, asset y p.asset, p)
+    let wide (f : String × String × String × Payment → String) := (rows.map (f · |>.length)).foldl max 0
+    let line := fun (r : String × String × String × Payment) =>
+      let p := r.2.2.2
+      let what := match terms p.much with | [t] => term y t | ts => s!"the largest of {", ".intercalate (ts.map (term y ·))}"
+      s!"    {pad (wide (·.1)) r.1}  {pad (wide (·.2.1)) r.2.1}  {what} {r.2.2.1}{if p.changes then "  (read before signing)" else ""}"
+    rows.map line ++ (together y x.list).map ("    " ++ ·) ++ (if where_.isEmpty then [] else "    where" :: where_.map ("      " ++ ·))
+
+def paymentsJson (short : Principal → String) (self : Principal) : Except String Payments → Lean.Json
+  | .error why => .mkObj [("noSuggestion", .str why)]
+  | .ok x =>
+    let (y, names) := naming short self x.from_
+    let list (l : List String) : Lean.Json := .arr (l.map .str).toArray
+    let full : Asset → String | .stx => "STX" | .ft p t | .nft p t => s!"{p.text}::{t}"
+    let one (p : Payment) : Lean.Json := .mkObj <| [("payer", .str (term y p.payer)), ("asset", .str (full p.asset)), ("readBeforeSigning", .bool p.changes)] ++ match p.much with
+      | .sum tops exact => [("condition", .str (if exact then "exactly" else "at most")), ("largestOf", list (tops.map (term y ·)))]
+      | .item t always => [("condition", .str (if always then "sends" else "may send")), ("item", .str (term y t))]
+    .mkObj [("succeeds", .bool x.succeeds), ("payments", .arr (x.list.map one).toArray), ("addUp", list (together y x.list)),
+      ("where", .mkObj ((used y names (x.list.flatMap fun p => p.payer :: terms p.much)).map fun (n, t) => (n, .str (term y t true))))]
 
 end Show

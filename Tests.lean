@@ -491,6 +491,71 @@ def options : List Value := [.none, .some (.uint 0), .some (.uint 1)]
 -- the type of what an absent contract returns isn't known, so an overflow can't be ruled out
 #guard (explored "(define-public (f) (ok (+ (try! (contract-call? .gone x)) (try! (contract-call? .gone y)))))").outcomes.any (·.result matches .abort .overflow)
 
+-- an allowance whose token isn't known until the call may cover what moves
+#guard (explored "(define-non-fungible-token item uint) (define-public (f (name (string-ascii 9)) (id uint) (to principal))
+    (as-contract? ((with-nft current-contract name (list id))) (try! (nft-transfer? item id current-contract to))))").outcomes.any fun o =>
+  o.result == .val (Explore.lit (.ok (.bool true))) && o.store.acts.length = 1
+-- a contract that the caller names is known once it was compared with one
+#guard (explored "(define-trait t ((ping () (response bool uint)))) (define-public (f (x <t>)) (begin (asserts! (is-eq (contract-of x) .gone) (err u1)) (contract-call? x ping)))").gaps.all
+  (·.contains "which isn't here")
+#guard (explored "(define-trait t ((ping () (response bool uint)))) (define-public (f (x <t>)) (begin (asserts! (not (is-eq (contract-of x) .gone)) (err u1)) (contract-call? x ping)))").gaps.all
+  (·.contains "that the caller names")
+
+/-! ## What `clarity post-conditions` suggests -/
+
+def paid (src : String) : Except String Explore.Payments := do let c ← load src; Explore.payments [c] c.id "f"
+def suggests (src : String) (lines : List String) : Bool :=
+  (Show.payments Principal.text me (paid ("(define-fungible-token t) (define-non-fungible-token item uint) (define-data-var price uint u5) (define-data-var boss principal tx-sender)" ++ src))).map (·.trimAscii.toString) == lines
+/-- What the numbers come to when user 7 calls `f` with these arguments, while `boss` is `boss`. -/
+def limited (src : String) (args : List (String × Value)) (boss : Principal) : List (Nat × Bool) := match paid src with
+  | .ok x => (Explore.limits x.list { args, sender := .standard 7, caller := .standard 7, state := Parse.emptyState.setVar me "boss" (.principal boss) }).filterMap fun
+    | .amount _ _ n exact => some (n, exact) | _ => none
+  | .error _ => []
+
+-- a fee and the rest are the whole; two payments of one token are one amount, and so is a burn
+#guard suggests "(define-public (f (a uint)) (let ((fee (/ a u50))) (try! (stx-transfer? fee tx-sender .x)) (stx-transfer? (- a fee) tx-sender .y)))" ["tx-sender  sends exactly  a STX"]
+#guard suggests "(define-public (f (a uint)) (begin (try! (ft-burn? t a tx-sender)) (ft-transfer? t u3 tx-sender .y)))" ["tx-sender  sends exactly  (+ a u3) t"]
+-- not in every case, or not the same in each
+#guard suggests "(define-public (f (a uint)) (begin (and (> a u9) (try! (stx-transfer? a tx-sender .x))) (ok true)))" ["tx-sender  sends at most  a STX"]
+#guard suggests "(define-public (f (a uint) (b uint)) (if (> a u9) (stx-transfer? a tx-sender .x) (stx-transfer? b tx-sender .x)))" ["tx-sender  sends at most  the largest of a, b STX"]
+#guard suggests "(define-public (f (a uint)) (if (> a u9) (stx-transfer? a tx-sender .x) (stx-transfer? (+ a u1) tx-sender .x)))" ["tx-sender  sends at most  (+ a u1) STX"]
+#guard suggests "(define-public (f (i uint)) (begin (is-ok (nft-burn? item i tx-sender)) (nft-transfer? item u1 tx-sender .x)))" ["tx-sender  sends     u1 item", "tx-sender  may send  i item"]
+-- the address that pays is the caller, by the contract's own check, and a transaction has no other caller
+#guard suggests "(define-public (f (a uint) (from principal)) (begin (asserts! (is-eq from tx-sender) (err u4)) (ft-transfer? t a from .x)))" ["tx-sender  sends exactly  a t"]
+#guard suggests "(define-public (f (a uint)) (begin (try! (ft-burn? t a contract-caller)) (ft-burn? t a tx-sender)))" ["tx-sender  sends exactly  (+ a a) t"]
+-- storage may change before the call is mined, and an amount after a write is that amount
+#guard suggests "(define-public (f) (stx-transfer? (var-get price) tx-sender .x))" ["tx-sender  sends exactly  (var-get price) STX  (read before signing)"]
+#guard suggests "(define-private (pay) (stx-transfer? (var-get price) tx-sender .x)) (define-public (f (a uint)) (begin (var-set price a) (pay)))" ["tx-sender  sends exactly  a STX"]
+#guard suggests "(define-map prices uint uint) (define-public (f (i uint)) (stx-transfer? (default-to u7 (map-get? prices i)) tx-sender .x))"
+  ["tx-sender  sends exactly  (default-to u7 (map-get? prices i)) STX  (read before signing)"]
+-- a function that is looked at on its own: with the arguments, the sender and the storage that the call gives it. It may fail and pay nothing
+def paidInSteps (src : String) : List String := match load src with
+  | .ok c => Show.payments Principal.text me (((Explore.parts [c] c.id "f" (some 1) 12 true).run.run []).1.mapError (·.text)) |>.map (·.trimAscii.toString)
+  | .error e => [e]
+def pays (call : String) : List String := paidInSteps s!"(define-data-var price uint u5) (define-private (pay (x uint) (y uint)) (stx-transfer? (+ x (var-get price)) tx-sender .x))
+  (define-public (f (a uint)) (begin {call}))"
+#guard pays "(pay a u1)" == ["tx-sender  sends at most  (+ a (var-get price)) STX  (read before signing)"]
+#guard pays "(var-set price u2) (pay a u1)" == ["tx-sender  sends at most  (+ a u2) STX"]
+#guard pays "(as-contract? ((with-all-assets-unsafe)) (try! (pay a u1)))" == ["current-contract  sends at most  (+ a (var-get price)) STX  (read before signing)"]
+#guard pays "(try! (pay a u1)) (var-set price a) (pay a u1)" == ["tx-sender  sends at most  (+ a (var-get price) a a) STX  (read before signing)"]
+-- what fails moves nothing
+#guard suggests "(define-public (g) (begin (try! (stx-transfer? u5 tx-sender .x)) (err u1))) (define-public (f) (ok (is-ok (g))))" ["nothing moves"]
+#guard suggests "(define-public (f) (begin (try! (stx-transfer? u5 tx-sender .x)) (if true (err u1) (ok u1))))" ["it never succeeds"]
+#guard suggests "(define-public (f (x principal)) (ft-mint? t u5 x))" ["nothing moves"]
+-- no guesses
+#guard suggests "(define-private (g (x uint)) (stx-transfer? x tx-sender .x)) (define-public (f (l (list 5 uint))) (ok (map g l)))" ["no suggestion: it pays in a loop, in g"]
+#guard suggests "(define-private (g (x uint)) (var-set price x)) (define-public (f (l (list 5 uint))) (ok (map g l)))" ["nothing moves"]
+#guard suggests "(define-private (g (x uint)) (var-set price x)) (define-public (f (l (list 5 uint))) (begin (map g l) (stx-transfer? (var-get price) tx-sender .x)))"
+  ["no suggestion: what it pays depends on a step that isn't followed"]
+#guard suggests "(define-trait p ((ping () (response bool uint)))) (define-public (f (x <p>)) (contract-call? x ping))" ["no suggestion: it makes a call to ping of a contract that the caller names"]
+-- two payers that may be one: the chain adds up what they send
+def twoPayers := "(define-fungible-token t) (define-data-var boss principal tx-sender)
+  (define-public (f (a uint) (b uint)) (begin (try! (ft-transfer? t a tx-sender .x)) (ft-transfer? t b (var-get boss) .x)))"
+#guard suggests ((twoPayers.replace "(define-fungible-token t)" "").replace "(define-data-var boss principal tx-sender)" "")
+  ["tx-sender       sends exactly  a t", "(var-get boss)  sends exactly  b t  (read before signing)", "if (var-get boss) is tx-sender, add up what both send of t"]
+#guard limited twoPayers [("a", .uint 3), ("b", .uint 4)] (.standard 7) = [(7, true)]
+#guard limited twoPayers [("a", .uint 3), ("b", .uint 4)] (.standard 8) = [(3, true), (4, true)]
+
 -- a loop that isn't followed may change what it writes, and nothing else
 def loops (after : String) : Explore.Explored := explored s!"(define-data-var v uint u0) (define-data-var w uint u0) (define-private (g (x uint)) (var-set v x))
   (define-public (f (l (list 5 uint))) (begin (var-set v u5) (var-set w u6) (map g l) (ok {after})))"

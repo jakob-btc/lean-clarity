@@ -79,11 +79,17 @@ the simulator is a testnet, and the network's own contracts for names and stacki
 isn't proven, so `scripts/corpus.sh` compares it with 7,883 successful calls. None contradicts it. In 120 cases a contract or someone else than
 the signer paid, and the answer covered each of them. This doesn't test which settings a function chooses, or the list of places to look.
 
-`clarity explore` lists the ways to end of each of those 6,767 functions. For 5,540 of them this list is complete, though a function that it refers
-to may have a `not followed` line of its own. Another 686 only leave out what a contract that the caller names does.
+`clarity explore` lists the ways to end of each of those 6,767 functions. For 5,603 of them this list is complete, though a function that it refers
+to may have a `not followed` line of its own. Another 615 only leave out what a contract that the caller names does.
 `scripts/explore.sh` compares it with the calls above. For 33,045 of them exactly one listed outcome applies, and it has the result, the storage and,
 where the list gives them all, the movements that the VM had. For this, the interpreter runs what the list shows as one step, such as a loop. In the
 other 10, something that isn't known decides. None contradicts it.
+
+`clarity post-conditions` was tried on the same 6,767 functions. 2,396 of them are seen to pay something, and it makes a suggestion for 1,335 of
+these, 56%. For another 1,173 it isn't known whether they pay, mostly because they call a contract that the caller names or that isn't on the
+list. In the calls above, 158 functions paid something, and 114 of them have a suggestion. `scripts/post-conditions.sh` checks the answers against the 6,898
+successful calls that have one, even if it is that nothing moves: the chain would have refused none. Of the 1,317 amounts, 1,107 are exactly what was sent, and 210 are higher.
+Another 985 successful calls are to functions without an answer.
 
 `clarity prove` was tried on 28 simple properties of the bank example and seven of these contracts, written down before it was. It proved 17,
 and broke 9 with calls that the official VM confirms. For 2 it doesn't know.

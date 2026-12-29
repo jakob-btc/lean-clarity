@@ -235,6 +235,63 @@ def tryExplore (w : World) (c : Principal) (f : String) (fd : FnDef) (args : Lis
       if result == "abort: check" && (!takes fd.types args || c.text.endsWith ".types") then { x with types := x.types + 1 } else { x with bad := s!"{c.text}.{f}: {m}" :: x.bad }
   exploring.set (some x)
 
+/-! ## What `clarity post-conditions` says of the recorded calls -/
+
+structure Paid where
+  known : List ((Nat × Principal × String) × Except String Explore.Payments) := []
+  /-- Functions that a call was seen to pay in, and those of them with a suggestion. -/
+  payers : List (Principal × String) := []
+  told : List (Principal × String) := []
+  /-- Successful calls that the chain would let through, and those without a suggestion. -/
+  pass : Nat := 0
+  without : Nat := 0
+  /-- Amounts in these calls that are as low as they can be, and higher ones. -/
+  tight : Nat := 0
+  loose : Nat := 0
+  bad : List String := []
+
+initialize paying : IO.Ref (Option Paid) ← IO.mkRef none
+
+/-- The recorded movements of a step. -/
+def recordedMoves (j : Json) (s : State) : IO State := do
+  let rows (key : String) : IO (List (List String)) := ofExcept (j.getObjValAs? (List (List String)) key)
+  let number (a : String) : IO Nat := match a.toNat? with | some n => pure n | none => err s!"bad amount {a}"
+  let moved ← (← rows "moved").mapM fun
+    | [who, asset, a] => do let (c, t) ← assetId asset; return (← ofExcept (Parse.contractId who), c, t, ← number a)
+    | _ => err "bad token movement"
+  let nftMoved ← (← rows "nftMoved").mapM fun
+    | [who, asset, i] => do let (c, t) ← assetId asset; return (← ofExcept (Parse.contractId who), c, t, ← ofExcept (Parse.value i))
+    | _ => err "bad token movement"
+  let stxMoved ← (← rows "stxMoved").mapM fun
+    | [who, a] => do return (← ofExcept (Parse.contractId who), ← number a)
+    | _ => err "bad STX movement"
+  return { s with moved, nftMoved, stxMoved }
+
+def tryPayments (w : World) (c : Principal) (f : String) (fd : FnDef) (args : List Value) (sender : Principal) (s : State) (result : String) (j : Json) : IO Unit := do
+  let some x ← paying.get | return
+  unless fd.kind = .pub && result.startsWith "(ok" do return
+  let key := (w.length, c, f)
+  let (told, x) := match x.known.find? (·.1 == key) with
+    | some (_, t) => (t, x)
+    | none => let t := Explore.payments w c f; (t, { x with known := (key, t) :: x.known })
+  let went ← recordedMoves j s
+  let pays := !(went.moved.isEmpty && went.nftMoved.isEmpty && went.stxMoved.isEmpty)
+  let note (l : List (Principal × String)) := if pays && !l.contains (c, f) then (c, f) :: l else l
+  let x := { x with payers := note x.payers }
+  paying.set <| some <| match told with
+    | .error _ => { x with without := x.without + 1 }
+    | .ok t =>
+      let limits := Explore.limits t.list { args := fd.params.zip args, sender, caller := sender, state := s }
+      let x := { x with told := note x.told }
+      if !t.succeeds then { x with bad := s!"{c.text}.{f}: it says that it never succeeds" :: x.bad } else
+      match Explore.refuses limits went with
+      | some why => { x with bad := s!"{c.text}.{f}: {why}" :: x.bad }
+      | none =>
+        -- one lower must be refused where it is reached
+        let lower := limits.filterMap fun | .amount a p n e => if n = 0 then none else some (Explore.Limit.amount a p (n - 1) e) | _ => none
+        let (tight, loose) := lower.partition fun | .amount a p n _ => (Explore.broken [.amount a p n false] went).isSome | _ => false
+        { x with pass := x.pass + 1, tight := x.tight + tight.length, loose := x.loose + loose.length }
+
 def runStep (r : Run) (j : Json) : IO Run := do
   let time ← nat j "time"
   let height ← nat j "height"
@@ -304,6 +361,9 @@ def runStep (r : Run) (j : Json) : IO Run := do
   if kind == "call" then if let some fd := r.world.find (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") then
     tryExplore r.world (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") fd (← (← ofExcept (j.getObjValAs? (List String) "args")).mapM fun a => ofExcept (Parse.value a))
       (← ofExcept (Parse.contractId (← str j "sender"))) s (← str j "result") j r.people
+    if (← paying.get).isSome then
+      tryPayments r.world (← ofExcept (Parse.contractId (← str j "contract"))) (← str j "fn") fd (← (← ofExcept (j.getObjValAs? (List String) "args")).mapM fun a => ofExcept (Parse.value a))
+        (← ofExcept (Parse.contractId (← str j "sender"))) s (← str j "result") j
   bad := bad ++ (← compareState r.people (← ofExcept (j.getObjVal? "observe")) next)
   let named := bad.map fun m => s!"step {r.steps} ({short what}): {m}"
   return { world, state := next, steps := r.steps + 1, mismatches := r.mismatches ++ named, noted, sites, people := r.people, blocks }
@@ -437,6 +497,7 @@ def replayFuzz (f : String) (fuzz : Bool) (j : Json) (reached : IO.Ref Reached) 
     let name ← str p "program"
     let mut r ← startRun p
     exploring.modify (·.map ({ · with known := [] }))
+    paying.modify (·.map ({ · with known := [] }))
     hits.set {}
     let mut load := none
     for step in ← ofExcept (p.getObjValAs? (List Json) "steps") do
@@ -498,6 +559,7 @@ def replayFile (f : String) (reached : IO.Ref Reached) : IO Bool := do
   if mode == "corpus" then readCorpus j; return true
   let mut r ← startRun j
   exploring.modify (·.map ({ · with known := [] }))
+  paying.modify (·.map ({ · with known := [] }))
   let targets ← (← fields (← ofExcept (j.getObjVal? "targets"))).mapM fun (c, fs) =>
     return (c, ← ofExcept (fromJson? (α := List String) fs))
   for (c, fs) in targets do for fn in fs do
@@ -523,6 +585,7 @@ def main (args : List String) : IO UInt32 := do
   let mut list := none
   if let "--unreached" :: f :: rest := files then list := some f; files := rest
   if let "--explore" :: rest := files then files := rest; exploring.set (some {})
+  if let "--post-conditions" :: rest := files then files := rest; paying.set (some {})
   let builtins := files.head? == some "--builtins"
   if builtins then files := files.drop 1
   if (builtins && list.isNone) || files.any (·.startsWith "--") then
@@ -536,5 +599,10 @@ def main (args : List String) : IO UInt32 := do
     IO.println s!"explore: {x.functions} functions, {x.complete} of them complete; {x.agree} calls agree, {x.unsure} depend on what isn't followed, {x.types} have a value of another type, {x.bad.length} contradict it"
     for m in x.bad.take 12 do IO.println s!"  {short m}"
     good := good && x.bad.isEmpty && 0 < x.agree
+  if let some x ← paying.get then
+    IO.println s!"post-conditions: {x.pass} calls pass, {x.without} without a suggestion, {x.bad.length} refused; {x.tight} amounts exact, {x.loose} higher than needed"
+    for (p, f) in x.payers do IO.println s!"  {if x.told.contains (p, f) then "with" else "without"} {p.text}.{f}"
+    for m in x.bad.take 12 do IO.println s!"  BAD {short m}"
+    good := good && x.bad.isEmpty && 0 < x.pass
   if let some f := list then good := (← reportReached (← reached.get) f builtins) && good
   return if good then 0 else 1

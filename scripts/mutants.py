@@ -10,8 +10,8 @@ import os, pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE, PROVE = (
-    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore", "Prove"))
+EVAL, BUILTINS, PARSE, CHECK, CURVES, BITCOIN, CONSENSUS, SYNTAX, EXPLORE, PAYMENTS, PROVE = (
+    f"Clarity/{n}.lean" for n in ("Eval", "Builtins", "Parse", "Check", "Curves", "Bitcoin", "Consensus", "Syntax", "Explore", "Payments", "Prove"))
 
 BANK, COIN, OWNED, SPLIT, MARKET, VAULT = (f"Examples/{n}.clar" for n in ("bank", "coin", "owned", "split", "market", "vault"))
 
@@ -177,6 +177,7 @@ CHECKER = [
 
 # What `clarity explore` says must break against the recorded calls.
 EXPLORING = [
+    ("explore: a contract that isn't the one it was compared with is that one", "if f.holds && a == t then", "if a == t then", "def Path.known"),
     ("sums: a write changes nothing", "subT (addT before new) old", "before", "partial def total"),
     ("sums: what an entry was before still counts", "subT (addT before new) old", "addT before new", "partial def total"),
     ("sums: every sum fits a number", "if h.fits then", "if false then", "partial def callFn"),
@@ -232,6 +233,25 @@ EXPLORING = [
     ("explore: a remainder is one too low", ".add { const := 1 } (-1)]", ".add { const := 2 } (-1)]", "| some .uint, .op .mod"),
 ]
 
+# What `clarity post-conditions` suggests must be refused for a recorded call, or differ from the known answers in `Tests.lean`.
+PAYING = [
+    ("pay: burns don't count", "| .move a x src _ | .burn a x src => out", "| .move a x src _ => out", "partial def bill"),
+    ("pay: of two payments of a token only one counts", "tidy (addT x y)", "tidy x", "def Bill.add"),
+    ("pay: what only one way pays is left out", "++ only a b ++ only b a", "++ only a b", "def Bill.or"),
+    ("pay: what one way pays is paid always", ".sum xs false", ".sum xs true", "def Bill.or"),
+    ("pay: an item that one way sends is sent always", ".item i false }", ".item i true }", "def Bill.or"),
+    ("pay: of two amounts the smaller one is the limit", "if l.any (t.within ·) then l else l.filter (!·.within t) ++ [t]", "if l.any (·.within t) then l else l.filter (!t.within ·) ++ [t]", "def largest"),
+    ("pay: a limit is one too low", "ns.foldl max 0", "ns.foldl max 0 - 1", "def limits"),
+    ("pay: one address with two names doesn't add up", "(m + n)", "n", "def limits"),
+    ("pay: what a called function pays is left out", "unless part.list.isEmpty do", "unless true do", "partial def bill"),
+    ("pay: a called function pays its own arguments' names", "| .input n, _ => (args.lookup n).getD t", "| .input _, _ => t", "partial def T.inPlace"),
+    ("pay: a called function finds the storage from before", "readCell { store := { log } }", "readCell { store := {} }", "partial def T.inPlace"),
+    ("pay: a loop pays once", "unless s.expr matches .call .. | .callContract .. do throw", "unless true do throw", "partial def bill"),
+    ("pay: what isn't followed can be written down", "if ts.any T.isDark then", "if false then", "partial def paymentsWith"),
+    ("pay: the caller of a transaction may be a contract", "exploreWith w p f 60000 short direct direct", "exploreWith w p f 60000 short direct", "partial def paymentsWith"),
+    ("pay: storage never changes", "| .read .. => true\n  | .op o => fromChain o", "| .read .. => false\n  | .op o => fromChain o", "partial def T.changes"),
+]
+
 # These must make `clarity prove` call a property proved that is false.
 PROVING = [
     ("prove: a property holds after an outside call though it didn't before", "for k in s.known do", "for k in ([] : List Known) do", "def settled"),
@@ -261,14 +281,14 @@ PROVING = [
     ("prove: what may be missing is there", "| .op .isSome, [m], false => [(l.1, no), (m, lit .none)]", "| .op .isSome, [m], false => [(l.1, no), (m, opT .mkSome [innerT m]), (yes, no)]", "def rules"),
     ("prove: what a call writes doesn't matter", "| .set c .. => !k.cells.contains c", "| .set .. => true", "def Known.same"),
     ("tests: an abort in the test's own code is fine", "| .abort _ => []", "| .abort _ => [(no, true)]", "def passes"),
-    ("tests: any-call may be used twice", "(n > 1 ||", "(false ||", "def testFails"),
-    ("tests: any-call in another function does nothing", "asks fd.body > 0)", "false)", "def testFails"),
-    ("tests: any-call never changes what the test looks at", "!(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)", "false", "def testFails"),
-    ("tests: what holds for each call holds for several", "&& chains s q", "", "def testFails"),
-    ("tests: what runs in a loop or calls back isn't looked at", "todo := todo ++ also.map some", "todo := todo", "def testFails"),
+    ("tests: any-call may be used twice", "(n > 1 ||", "(false ||", "def testAnswer"),
+    ("tests: any-call in another function does nothing", "asks fd.body > 0)", "false)", "def testAnswer"),
+    ("tests: any-call never changes what the test looks at", "!(writes.all (!cells.contains ·) && changesOnly s.w x.self x.fn writes)", "false", "def testAnswer"),
+    ("tests: what holds for each call holds for several", "&& chains s q", "", "def testAnswer"),
+    ("tests: what runs in a loop or calls back isn't looked at", "todo := todo ++ also.map some", "todo := todo", "def testAnswer"),
     ("tests: only who runs the test calls back", "[sender, sender']", "[sender]", "def passes"),
     ("tests: they may rely on properties that aren't proved", "{ kept.1 with known }", "{ kept.1 with known := all.filterMap (·.2) }", "def prove "),
-    ("tests: STX only moves in calls to contracts that are here", "!cells.contains .stx && ", "", "def testFails"),
+    ("tests: STX only moves in calls to contracts that are here", "!cells.contains .stx && ", "", "def testAnswer"),
     ("tests: any-call may be used in restrict-assets?", " | .restrict .. => 0 < asks e", " => 0 < asks e", "partial def asksAs"),
     ("prove: a price that stays the same is a lower one", "l.const < 0 && l.terms.length = 2", "l.const ≤ 0 && l.terms.length = 2", "def limits"),
     ("prove: shares that are taken off are worth more", "return w.add (linear (opT .mul [u, p])) k", "return (w.add (linear (opT .mul [u, p])) k).add { const := 200000000 } (-1)", "def limits"),
@@ -279,10 +299,10 @@ PROVING = [
     ("sums: the function for one entry may write", "if ends.any (!·.1.store.log.isEmpty) then", "if false then", "def Sum.of"),
     ("sums: some keys belong to no arguments", "!= fd.types.map some then", "!= fd.types.map some && false then", "def Sum.of"),
     ("sums: a sum of sums is zero", "if (reached w everyCall [(p, called)] []).any", "if false && (reached w everyCall [(p, called)] []).any", "def Sum.of"),
-    ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testFails"),
+    ("sums: a test takes them for zero", "if !q.sums.isEmpty || q.noSum.isSome then return", "if false then return", "def testAnswer"),
     ("prove: a loop at deployment comes before all else", "if mixed then log else", "if false then log else", "def deployed"),
     ("prove: a value that is too long relies on nothing", " || !g.long.isEmpty then return none", " then return none", "def about"),
-    ("tests: a contract that isn't here looks at nothing", "if far then all else", "if false then all else", "def testFails"),
+    ("tests: a contract that isn't here looks at nothing", "if far then all else", "if false then all else", "def testAnswer"),
     ("prove: a sum is below its divisor times the quotient", "(linear d) (k + 1)", "(linear d) k", "def limits"),
 ]
 
@@ -311,6 +331,8 @@ def run(kind, name, file, old, new, anchor, folder, target):
         elif kind == "explore":
             # `Tests.lean` tries every small number
             cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --explore"
+        elif kind == "pay":
+            cmd = "lake build Tests | grep -m 1 'Tests.lean.*Expression' | sed 's/^/  S: /'; lake build replay >/dev/null && ls harness/out/*-1.json | xargs -P 4 -n 1 .lake/build/bin/replay --post-conditions | sed 's/^  BAD /  S: /'"
         elif kind == "prove":
             cmd = "lake build clarity >/dev/null && for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do .lake/build/bin/clarity prove --runs 0 harness/$d/Clarinet.toml; done | grep -E '^✓ (invariant|test)-false'"
         else:
@@ -322,7 +344,7 @@ def run(kind, name, file, old, new, anchor, folder, target):
             where = sorted({l.split("Building ")[1].split()[0] for l in out.splitlines() if l.startswith("✖")})
             # A broken build is not a caught bug: a proof file must be what failed, or everything must pass.
             planted_ok = f"{target}.Contracts" not in where and bool(where) == (r.returncode != 0)
-        elif kind == "explore":
+        elif kind in ("explore", "pay"):
             where = [l.split(": ", 1)[1][:90] for l in out.splitlines() if l.startswith("  S")][:1]
             planted_ok = bool(where)
         elif kind == "prove":
@@ -333,13 +355,13 @@ def run(kind, name, file, old, new, anchor, folder, target):
             # A broken build or a crash is not a caught bug either: a comparison must have found a difference, or a broken
             # parser must have refused a contract.
             planted_ok = bool(where) or file == PARSE and "can't replay" in out
-        return name, bool(where) if kind == "prove" else r.returncode != 0 or kind == "explore" and bool(where), planted_ok, ", ".join(where) or out.strip()[-200:]
+        return name, bool(where) if kind == "prove" else r.returncode != 0 or kind in ("explore", "pay") and bool(where), planted_ok, ", ".join(where) or out.strip()[-200:]
 
 
 def main(proofs, replays=(), folder=".", target="Examples"):
     """Plant every bug. The build must fail for each, except those whose name starts with "control"."""
     jobs = int(sys.argv[1]) if len(sys.argv) > 1 else 4
-    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith(("tests:", "sums:")) else {EXPLORE: "explore", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
+    work = [("proof", *m) for m in proofs] + [("prove" if n.startswith(("tests:", "sums:")) else {EXPLORE: "explore", PAYMENTS: "pay", PROVE: "prove"}.get(f, "replay"), n, f, *rest) for f, bugs in replays for n, *rest in bugs]
     only = sys.argv[2:] or [""]
     work = [w for w in work if any(part in w[1] for part in only)]
     if gone := [name for _, name, *bug in work if missing(ROOT / folder, *bug)]:
@@ -357,4 +379,4 @@ def main(proofs, replays=(), folder=".", target="Examples"):
 
 if __name__ == "__main__":
     main(CONTRACT + CONTROLS, ((EVAL, MODEL), (BUILTINS, BUILTIN), (PARSE, PARSER), (CHECK, CHECKER),
-                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING), (EXPLORE, EXPLORING), (PROVE, PROVING)))
+                              (CURVES, SIGNATURES), (BITCOIN, TRANSACTIONS), (CONSENSUS, READING), (SYNTAX, FITTING), (EXPLORE, EXPLORING), (PAYMENTS, PAYING), (PROVE, PROVING)))
