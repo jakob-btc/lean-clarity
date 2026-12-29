@@ -322,26 +322,31 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let told := match Prove.notDeployed world with
     | some c => told.map fun (q, _) => (q, .open_ s!"the deployment of {c.text}, which fails in the first block of the model, with no calls before it" [])
     | none => told
-  let left := told.filterMap fun (q, a) => match a with | .proved => none | .open_ .. => if (first.lookup q.name).isSome then none else some q
+  let left := told.filterMap fun (q, a) => match a with | .proved => none | .unless _ | .open_ .. => if (first.lookup q.name).isSome then none else some q
   let broken := first ++ if o.runs.isSome then [] else Prove.search world left 2 5000
   let looking := if (Prove.notDeployed world).isSome then [] else Prove.helpAll world (broken.map (·.1)) told
   let start ← IO.monoMsNow
   while (← looking.anyM fun (_, t) => return !(← IO.hasFinished t)) && (← IO.monoMsNow) < start + 120000 do IO.sleep 20
-  let mut helped : List (Prove.Property × List Prove.Helper) := []
+  let mut helped : List (Prove.Property × List Prove.Helper × Prove.Answer) := []
   let mut late := false
   for (q, t) in looking do
     if ← IO.hasFinished t then helped := helped ++ (t.get.map (q, ·)).toList else late := true
-  let told : List (Prove.Property × Prove.Answer) := told.map fun (q, a) => (q, if helped.any fun (r, _) => r.name = q.name then .proved else a)
+  let told : List (Prove.Property × Prove.Answer) := told.map fun (q, a) => (q, ((helped.find? (·.1.name = q.name)).map (·.2.2)).getD a)
   let short : Style := { world, self := .standard 0 }
   let names : Show.Names := { short := if o.json then Principal.text else short.short, self := .standard 0, exact := o.json }
   let text (v : Value) : String := Show.value names v
-  let wrong := told.filter fun (q, a) => (a matches .proved) && (broken.lookup q.name).isSome
+  let wrong := told.filter fun (q, a) => (a matches .proved | .unless _) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
   let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
   let checked : Option Confirmed ← match o.proof with
-    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs) => if asked.any (·.name = q.name) then hs else [])
+    | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs, _) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none
   let confirmed (q : Prove.Property) : Bool := match checked with | some (.ok l) => l.any fun r => r.self = q.self && r.called = q.called | _ => false
+  let number (q : Prove.Property) (t : Explore.T) : String := (Show.term { names with self := q.self } t).replace s!"{q.called} " ""
+  let helpers (q : Prove.Property) : List Prove.Helper := ((helped.find? (·.1.name = q.name)).map (·.2.1)).getD []
+  let with_ (q : Prove.Property) : List (String × Lean.Json) := match helpers q with
+    | [] => []
+    | hs => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
   if o.json then
     IO.println (Lean.Json.arr (all.map fun q =>
       let a := (told.find? (·.1.name = q.name)).map (·.2)
@@ -353,9 +358,9 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
               [("test", .mkObj <| [("sender", .str b.sender.text), ("height", .num (Prove.after_ b.calls))] ++ match b.any with
                 | some (f, args) => [("any", .str (Show.paren (f :: args.map text)))]
                 | none => [])]
-        | none, some .proved => [("answer", .str "proved"), ("lean", .bool (confirmed q))] ++ match helped.find? (·.1.name = q.name) with
-          | some (_, hs@(_ :: _)) => [("helpers", .arr (hs.map fun h => .str (Show.expr { names with self := h.self } h.fn.body)).toArray)]
-          | _ => []
+        | none, some .proved => [("answer", .str "proved"), ("lean", .bool (confirmed q))] ++ with_ q
+        | none, some (.unless over) => [("answer", .str "proved-unless"), ("unless", .arr (over.map fun (t, most) =>
+            .mkObj [("number", .str (number q t)), ("over", .str (toString most))]).toArray)] ++ with_ q
         | none, some (.open_ at_ _) => [("answer", .str "unknown"), ("at", .str at_)]
         | none, none => [("answer", .str "unknown")]).toArray).pretty
   else for q in all do
@@ -366,9 +371,14 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
       if b.returns world q then IO.println "    One of these may call back into a function that is still running, which the VM refuses. Check this on the VM."
       for (x, all) in b.sums world q do IO.println s!"    where ({x.name}) adds up {if all.isEmpty then "nothing" else ", ".intercalate ((all.take 12).map fun args => Show.paren (x.called :: args.map text))}{if 12 < all.length then " and others" else ""}"
     | none, some .proved =>
-      let hs := ((helped.find? (·.1.name = q.name)).map (·.2)).getD []
-      IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if hs.isEmpty then "" else ", with the help of"}"
-      for h in hs do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
+      IO.println s!"✓ {q.name} is proved{if confirmed q then ", and Lean confirms it" else ""}{if (helpers q).isEmpty then "" else ", with the help of"}"
+      for h in helpers q do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
+    | none, some (.unless over) =>
+      IO.println s!"✓ {q.name} is proved, unless a number in the test is too large:"
+      let power (n : Int) : String := if n = maxUint then "2^128 - 1" else "2^127 - 1"
+      for (t, most) in over do IO.println s!"    {number q t} is more than {power most}"
+      unless (helpers q).isEmpty do IO.println "  with the help of"
+      for h in helpers q do IO.println s!"    {Show.expr { names with self := h.self } h.fn.body}"
     | none, some (.open_ at_ m) =>
       IO.println s!"? {q.name}: don't know. It couldn't be shown for {at_}{if m.isEmpty then "" else ", if"}"
       for l in ((m.map fun (t, v) => Show.fact { names with self := q.self } t v).filter fun s => !(["tx-sender", "contract-caller", "another sender", "another caller"].any fun who => s.startsWith s!"(not (is-eq {who} ")).take 12 do IO.println s!"    {l}"
@@ -378,7 +388,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   if !o.json && !lacking.isEmpty && told.any (·.2 matches .open_ ..) then
     IO.println s!"Not in this project, so they may do anything: {", ".intercalate (lacking.map short.short)}"
   if let some (.error e) := checked then IO.eprintln s!"Lean confirms none of them: {e}"
-  if !o.json && proved.any (!confirmed ·) then
+  if !o.json && (proved.any (!confirmed ·) || told.any (·.2 matches .unless _)) then
     IO.println s!"{if checked.isSome && proved.any confirmed then "The others are proved" else "Proved"} by a program that isn't itself proven, for what docs/model.md takes for granted."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
   let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty || checked matches some (.error _) then 1 else 0

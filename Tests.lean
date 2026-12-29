@@ -54,15 +54,18 @@ def run (src : String) (args : List Value := []) (version : Nat := 4) : Option V
 #guard refused "(define-public (f) (ok (append (list {a: u1}) {a: u1, b: u2})))" "different fields"
 #guard refused "(define-constant F (is-eq (append (list {a: u1}) {a: u1, b: u2}) (list {a: u1} {a: u1})))" "different fields"
 #guard refused "(define-data-var v {a: uint} {a: u0}) (define-public (f) (ok (var-set v (if false {a: u1} {a: u1, b: u2}))))" "different fields"
-#guard refused "(define-private (g (x uint)) (if (is-eq x u1) {a: x, b: x} {b: x})) (define-public (f) (ok (g u1)))" "different fields"
-#guard refused "(define-private (g (x uint)) (begin (unwrap! (some u1) {a: x}) {b: x})) (define-public (f) (ok (g u1)))" "different fields"
-#guard refused "(define-map m uint {a: uint}) (define-public (f) (ok (default-to {a: u1, b: u2} (map-get? m u1))))" "different fields"
 #guard refused "(define-private (g (x uint) (acc {a: uint})) {a: x, b: x}) (define-public (f) (ok (fold g (list u1) {a: u0})))" "different fields"
 -- reading a field that both have is fine
 #guard run "(define-public (f) (ok (get a (if true {a: u1, b: u2} {a: u3}))))" = some (.ok (.uint 1))
 #guard run "(define-map m uint {a: uint, b: uint}) (define-public (f) (ok (get a (default-to {a: u1} (map-get? m u1)))))" = some (.ok (.uint 1))
 #guard run "(define-private (g) (if false {a: u1} {a: u1, b: u2})) (define-public (f) (ok (get a (g))))" = some (.ok (.uint 1))
 #guard run "(define-public (f) (ok (get c (merge (if false {a: u1} {a: u1, b: u2}) {c: u3}))))" = some (.ok (.uint 3))
+-- and so is a function's result, unless it may be called through a trait
+#guard run "(define-private (g (x uint)) (if (is-eq x u1) {a: x, b: x} {b: x})) (define-public (f) (ok (g u1)))" = some (.ok (.tuple [("a", .uint 1), ("b", .uint 1)]))
+#guard run "(define-private (g (x uint)) (begin (unwrap! (some u1) {a: x}) {b: x})) (define-public (f) (ok (g u1)))" = some (.ok (.tuple [("b", .uint 1)]))
+#guard run "(define-map m uint {a: uint}) (define-public (f) (ok (default-to {a: u1, b: u2} (map-get? m u1))))" = some (.ok (.tuple [("a", .uint 1), ("b", .uint 2)]))
+#guard refused "(define-trait tr ((f () (response {a: uint} uint)))) (define-public (f) (ok (if false {a: u1} {a: u1, b: u2})))" "different fields"
+#guard refused "(define-private (g (x uint)) (if (is-eq x u1) {a: x, b: x} {b: x})) (define-public (f) (ok (list (g u1) (g u2))))" "different fields"
 #guard refused "(define-public (f) (ok (merge {c: u3} (if false {a: u1} {a: u1, b: u2}))))" "different fields"
 #guard refused "(define-data-var v {a: uint} (if false {a: u1} {a: u1, b: u2}))" "different fields"
 -- the order of fields doesn't matter

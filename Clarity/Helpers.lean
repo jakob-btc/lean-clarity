@@ -157,8 +157,8 @@ partial def fewest (enough : List Helper → Bool) (base hs : List Helper) (chec
     let a' := fewest enough (base ++ b') a !b'.isEmpty
     a' ++ b'
 
-/-- Can it be proved with the help of others? `rest` are those that are proved already, and `failed` says when it failed. -/
-def help (w : World) (broken : List String) (rest : List Property) (goal : Property) (failed : List Lit) : Option (List Helper) := Id.run do
+/-- Can it be proved with the help of others, and how far? `rest` are those that are proved already, and `failed` says when it failed. -/
+def help (w : World) (broken : List String) (rest : List Property) (goal : Property) (failed : List Lit) : Option (List Helper × Answer) := Id.run do
   let cells := around w [goal]
   -- those about something else would only make it slower
   let far := rest.filter fun q => (about w q).all fun k => !k.cells.any cells.contains
@@ -201,24 +201,29 @@ def help (w : World) (broken : List String) (rest : List Property) (goal : Prope
     let before := kept.length
     kept := all.zipIdx.filterMap fun (h, i) => if had.contains i then some h else none
     -- now none of them is a guess: each is proved like any property of the project, or this doesn't count
-    let enough (hs : List Helper) : Bool :=
+    let said (hs : List Helper) : Option Answer :=
       let told := prove (World.with_ w hs) skip
-      told.any (·.1.name = goal.name) && told.all fun (q, a) => !(q.isHelper || q.name = goal.name) || a matches .proved
+      if told.all fun (q, a) => !q.isHelper || a matches .proved then (told.find? (·.1.name = goal.name)).map (·.2) else none
     let answer : Option Answer := (told.find? (·.1.name = goal.name)).map (·.2)
+    -- fewer helpers may not make the answer weaker
+    let enough (hs : List Helper) : Bool := match said hs with
+      | some .proved => true
+      | some (.unless _) => !(answer matches some .proved)
+      | _ => false
+    let with_ (hs : List Helper) : Option (List Helper × Answer) := if enough hs then (said hs).map (hs, ·) else none
     match answer with
-    | some .proved =>
-      let few := fewest enough [] kept true
-      return if enough few then some few else if enough kept then some kept else none
+    | some .proved | some (.unless _) =>
+      return with_ (let few := fewest enough [] kept true; if enough few then few else kept)
     | some (.open_ _ m) =>
       -- with many at once it may only have taken too long
-      if before < kept.length && 1 < kept.length then if let some h := kept.find? (enough [·]) then return some [h]
+      if before < kept.length && 1 < kept.length then if let some h := kept.find? (enough [·]) then return with_ [h]
       failed := m
       if kept.length = before then if shaped then break else shaped := true
     | none => return none
   return none
 
 /-- What can be proved after all, and with what help, which is proved as well, each on its own thread. `told` is what `prove` said without the `broken` ones. -/
-def helpAll (w : World) (broken : List String) (told : List (Property × Answer)) : List (Property × Task (Option (List Helper))) :=
+def helpAll (w : World) (broken : List String) (told : List (Property × Answer)) : List (Property × Task (Option (List Helper × Answer))) :=
   let rest := told.filterMap fun (q, a) => if a matches .proved && !q.isTest then some q else none
   told.filterMap fun (q, a) => match a with
     -- if a function can't be followed, there is no case to learn from

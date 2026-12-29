@@ -250,7 +250,8 @@ see that nothing happens.
 - **Proved:** no one can make the test fail, whatever its arguments, from any state that the proved `invariant-` properties allow. If "don't
   know" names a state that can't come about, write an `invariant-` that says so.
 - An abort in a public function that the test calls ends the test, and is no failure: the VM undoes that call. An abort in the test's own code
-  is one, so rule out sums that are too large with `(ok false)`.
+  is one. If it can only come from a number that is too large, the answer names it: "proved, unless a number in the test is too large". With `--json`
+  that is `proved-unless`. To rule such numbers out, return `(ok false)` for them.
 - A test with a loop in its own code can't be proved.
 - To break a test, `clarity prove` only tries the functions of its own contract as `any-call`, and only accounts run it.
 

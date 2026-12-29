@@ -784,6 +784,8 @@ def lawsOf (w : World) (s : Sum) : List Known :=
 
 inductive Answer where
   | proved
+  /-- A test that can't fail, unless one of these numbers in its own code is larger than what stands beside it, which aborts it. -/
+  | unless (over : List (T × Int))
   /-- It couldn't be shown for this function, in this case. -/
   | open_ (at_ : String) (when_ : List Lit)
 
@@ -847,20 +849,35 @@ def chains (s : Setting) (q : Property) : Bool :=
     return (← possible s (q.needs s.w) q [(a, true), (b, true), (c, false)] two [[], one]).isNone
   (go.run { fuel := budget, next := 3 }).1
 
-/-- Can the test return an error, or abort in its own code, if all properties hold before? `any` is what `any-call` stands for, and
-`matter` are the public functions that may change what the test looks at. If the test
-`chains`, then it passes for a loop or a contract that isn't here, too, provided that it does for all that may run in it: these are the
+/-- The number that is too large, and the largest that it can be, if this is what the condition says. -/
+def tooLarge (f : Fact) : Option (T × Int) := match f.t.head, f.t.args, f.holds with
+  | .op .lt, [most, n], true => if n.val.isSome then none else match most.val with
+    | some (.uint m) => if m = maxUint || m = 2 ^ 127 - 1 then some (n, m) else none
+    | some (.int m) => if m = maxInt then some (n, m) else none
+    | _ => none
+  | _, _, _ => none
+
+/-- What a test has when it can't fail: what makes a number in its own code too large, the calls that have to keep the properties, and those that
+`any-call` has to stand for, too. -/
+structure Passed where
+  over : List (T × Int) := []
+  parts : List Part := []
+  also : List Part := []
+
+/-- Can the test return an error, or abort in its own code, if all properties hold before? An abort because a number is too large is told apart.
+`any` is what `any-call` stands for, and `matter` are the public functions that may change what the test looks at. If the test `chains`, then it passes for a loop or a contract that isn't here, too, provided that it does for all that may run in it: these are the
 second list, after those that have to keep the properties. -/
-def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any : Option Part) (short : Option Nat) : Option (List Lit) × List Part × List Part × Bool := Id.run do
+def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any : Option Part) (short : Option Nat) : Except (List Lit) Passed × Bool := Id.run do
   let shape : Shape → Option Shape := fun | .trait _ => some .principal | t => some t
   let there := q.needs s.w ++ (any.map (s.below ·.self)).getD []
   let any := any.bind fun x => (s.w.find x.self x.fn).map fun fd => Any.call x.self x.fn x.sender x.caller ((fd.params.zip fd.types).map fun (n, t) => app (.input s!"any-call {n}") [] (shape t))
-  let go : M (Option (List Lit) × List Part × List Part × Bool) := do
+  let go : M (Except (List Lit) Passed × Bool) := do
     let start : Path := { facts := outsiders s.w [sender, caller, sender', caller'] }
     let rs ← run { w := s.w, self := q.self, sender, caller, short, any, test := true, env := q.fn.params.zip q.unknowns } q.fn.body start
     let rs ← callFn.settleAll .priv start rs
     let g ← get
-    if g.cut || guessed g then return (some [], [], [], g.cut)
+    if g.cut || guessed g then return (.error [], g.cut)
+    let mut over : List (T × Int) := []
     let mut parts : List Part := []
     let mut also : List Part := []
     for (p, e) in rs do
@@ -880,19 +897,28 @@ def passes (s : Setting) (q : Property) (matter : List Part) (chain : Bool) (any
           -- others can call as well, unless only functions that are here run
           let calls := matter.flatMap fun x => (([sender, sender'] ++ if isOurs s.w step.sender then [step.sender] else []).map fun t => { x with sender := t, caller := caller' })
           also := (runs ++ if step.part.isSome then [] else calls).foldl (fun l x => if l.contains x then l else l ++ [x]) also
-      if let some m ← possible s there q (p.facts.map Lit.ofFact ++ wrong ++ said) p.store.log before then return (some m, [], [], false)
-    return (none, parts, also, false)
+      if let some m ← possible s there q (p.facts.map Lit.ofFact ++ wrong ++ said) p.store.log before then
+        match (if e matches .abort .overflow then p.trigger.bind tooLarge else none) with
+        | some n => if !over.contains n then over := over ++ [n]
+        | none => return (.error m, false)
+    -- if it can't end in another way, then nothing was shown
+    if !over.isEmpty then
+      let mut ends := false
+      for (p, e) in rs do
+        if !ends && !(e matches .abort _) then ends := (← possible s there q (p.facts.map Lit.ofFact) p.store.log [[]]).isSome
+      if !ends then return (.error [], false)
+    return (.ok { over, parts, also }, false)
   return (go.run { fuel := budget }).1
 
-/-- Can the test fail? Then for which function in the place of `any-call`, and when. -/
-def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) : Option (String × List Lit) × List Part := Id.run do
-  let some c := s.w.contract q.self | return (some ("the test itself", []), done)
+/-- Can the test fail? Then the answer says for which function in the place of `any-call`, and when. -/
+def testAnswer (s : Setting) (q : Property) (all : List Part) (done : List Part) : Answer × List Part := Id.run do
+  let some c := s.w.contract q.self | return (.open_ "the test itself" [], done)
   let bodies := (reached s.w everyCall [(q.self, q.called)] []).filterMap fun (p, f) => (s.w.find p f).map fun fd => (p, f, fd)
   let n := asks q.fn.body
-  if !q.sums.isEmpty || q.noSum.isSome then return (some ("the test itself, since only an invariant- can use a sum-of-", []), done)
-  if n > 0 && !anyCall c then return (some ("the test itself, which needs (define-private (any-call) true)", []), done)
-  if asksAs q.fn.body then return (some ("the test itself, which may not use any-call in as-contract or restrict-assets?", []), done)
-  if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (some ("the test itself, which may use any-call only once and not in another function", []), done)
+  if !q.sums.isEmpty || q.noSum.isSome then return (.open_ "the test itself, since only an invariant- can use a sum-of-" [], done)
+  if n > 0 && !anyCall c then return (.open_ "the test itself, which needs (define-private (any-call) true)" [], done)
+  if asksAs q.fn.body then return (.open_ "the test itself, which may not use any-call in as-contract or restrict-assets?" [], done)
+  if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (.open_ "the test itself, which may use any-call only once and not in another function" [], done)
   let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
   -- a contract that isn't here may look at anything
   let far := bodies.any fun (p, _, fd) => callsTrait fd.body || (fd.body.calls s.w p).any fun (q, f) => (s.w.find q f).isNone
@@ -903,6 +929,7 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
   -- a contract that isn't here can move STX by itself
   let chain := n = 1 && !cells.contains .stx && (bodies.all fun (p, _, fd) => fd.kind != .pub && (fd.body.writes p).isEmpty) && chains s q
   let mut done := done
+  let mut over : List (T × Int) := []
   let mut seen : List (Option Part) := []
   let mut todo : List (Option Part) := none :: if n = 0 then [] else matter.map some
   for _ in [0:1000] do
@@ -911,19 +938,20 @@ def testFails (s : Setting) (q : Property) (all : List Part) (done : List Part) 
     if seen.contains x then continue
     seen := x :: seen
     let name := match x with | some { self := .contract _ c, fn, .. } => s!"{c}.{fn} as any-call" | _ => "the test itself"
-    let mut last : Option (List Lit) × List Part × List Part × Bool := (some [], [], [], true)
+    let mut last : Except (List Lit) Passed × Bool := (.error [], true)
     for short in [none, some 8, some 3, some 1] do
       last := passes s q matter chain x short
-      if !last.2.2.2 then break
+      if !last.2 then break
     match last with
-    | (some m, _, _, cut) => return (some (if cut then s!"{name}, which isn't followed to its end" else name, m), done)
-    | (none, parts, also, _) =>
+    | (.error m, cut) => return (.open_ (if cut then s!"{name}, which isn't followed to its end" else name) m, done)
+    | (.ok { over := new, parts, also }, _) =>
+      over := over ++ new.filter (!over.contains ·)
       let (v, kept) := if s.known.isEmpty then ({}, done) else keepAll s parts done
-      if let some (_, at_, m) := v.failed.head? then return (some (at_, m), done)
+      if let some (_, at_, m) := v.failed.head? then return (.open_ at_ m, done)
       done := kept
       todo := todo ++ also.map some
-  if !todo.isEmpty then return (some ("too many functions", []), done)
-  return (none, done)
+  if !todo.isEmpty then return (.open_ "too many functions" [], done)
+  return (if over.isEmpty then .proved else .unless over, done)
 
 /-- All properties of these contracts, but those that are known to be `broken`, which would only stand in the way. -/
 def prove (w : World) (broken : List String := []) (guess : Property → Bool := fun _ => false) : List (Property × Answer) := Id.run do
@@ -963,9 +991,9 @@ def prove (w : World) (broken : List String := []) (guess : Property → Bool :=
   -- those that are left hold whenever a call starts
   let s := { kept.1 with known }
   for q in tests do
-    let (m, done) := testFails s q (entries.map fun (p, f) => ⟨p, f, sender, caller, none⟩) (if known.isEmpty then [] else kept.2)
+    let (a, done) := testAnswer s q (entries.map fun (p, f) => ⟨p, f, sender, caller, none⟩) (if known.isEmpty then [] else kept.2)
     kept := (kept.1, done)
-    out := out ++ [(q, match m with | some (a, m) => .open_ a m | none => .proved)]
+    out := out ++ [(q, a)]
   return out
 
 end Clarity.Prove
