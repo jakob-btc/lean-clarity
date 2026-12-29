@@ -1,11 +1,10 @@
-import Clarity.Prove
-import Clarity.Parse
+import Clarity.StandIn
 
 /-!
 # Calls that break a property
 
-Tries short random runs in the model: deploy the contracts, then make calls that succeed, and ask the property after each. The values are
-those that the contracts name and a few others, since these are what conditions compare with. What it finds is only as good as the model,
+Tries runs in the model: deploy the contracts, then make calls that succeed, and ask the property after each. First come short random ones,
+then a search for each property that is still open. The values are those that the contracts name and a few others, since these are what conditions compare with. What it finds is only as good as the model,
 so `harness/prove.mjs` makes the same calls on the VM.
 -/
 namespace Clarity.Prove
@@ -26,6 +25,8 @@ structure Broken where
   /-- Who runs it, if it's a test, and the public function of the same contract in the place of `any-call`. -/
   sender : Principal := .standard 0
   any : Option (String × List Value) := none
+  /-- The height at which it runs. -/
+  height : Nat := 11
 
 partial def literals (e : Expr) : List Value := (match e with | .lit v => [v] | _ => []) ++ (children e).flatMap literals
 
@@ -179,9 +180,6 @@ def Property.fails (q : Property) (w : World) (args : List Value) (s : State) : 
 def fresh_ (s : State) (height : Nat) : State :=
   { s with height, tenureHeight := height, burnHeight := 1000 + height, time := 1700000000 + 600 * height, moved := [], nftMoved := [], stxMoved := [], events := s.events.filter fun e => (noteOf e).isSome }
 
-/-- The height at which a test runs after these calls. -/
-def after_ (calls : List Call) : Nat := (calls.map (·.height)).foldl max 10 + 1
-
 /-- Does it break the property in this state? An error breaks a test. An abort may come from what it calls, so it says nothing. -/
 def Broken.shows (b : Broken) (w : World) (q : Property) (s : State) : Bool :=
   if !q.isTest then q.fails w b.args s else
@@ -189,7 +187,7 @@ def Broken.shows (b : Broken) (w : World) (q : Property) (s : State) : Bool :=
       | none => w
       | some (f, args) => w.map fun c => if c.id ≠ q.self then c else { c with fns := c.fns.map fun (n, fd) =>
           (n, if n = "any-call" then { fd with body := .seq (.call f (args.map .lit)) (.lit (.bool true)) } else fd) }
-    match callN w depth false ⟨b.sender, b.sender, q.self⟩ q.self q.called b.args (fresh_ s (after_ b.calls)) with
+    match callN w depth false ⟨b.sender, b.sender, q.self⟩ q.self q.called b.args (fresh_ s b.height) with
     | .ok (.err _) _ => true
     | _ => false
 
@@ -207,6 +205,10 @@ def stillBroken (w : World) (q : Property) (s : State) (b : Broken) : Bool := ma
 def shorten (w : World) (q : Property) (s : State) (b : Broken) : Broken := (List.range b.calls.length).reverse.foldl (init := b) fun b i =>
   let less := { b with calls := b.calls.eraseIdx i }
   if stillBroken w q s less then less else b
+
+/-- Does it need this contract? -/
+def Broken.uses (b : Broken) (p : Principal) : Bool :=
+  b.calls.any (·.target = p) || (b.args ++ b.calls.flatMap (·.args) ++ (b.any.map (·.2)).getD []).any fun v => (parts_ v).any (· == .principal p)
 
 /-- Can one of the calls come back to a function that is still running? The VM refuses that, and the model doesn't. -/
 def Broken.returns (b : Broken) (w : World) (q : Property) : Bool :=
@@ -257,11 +259,173 @@ def search (w : World) (qs : List Property) (seed runs : Nat) : List (String × 
             let any ← if own.isEmpty then pure none else do
               let (_, n, ts) ← pick own
               pure (some (n, ← ts.mapM (o.value used)))
-            return { calls, args, any, sender := ← pick (o.senders.filter (· matches .standard _)) } : R Broken).run g
+            return { calls, args, any, height := 11 + i, sender := ← pick (o.senders.filter (· matches .standard _)) } : R Broken).run g
           g := g'
           if b.shows w q s then
             found := (q.name, shorten w q s0 b) :: found
             break
+  return found
+
+/-! ## Aimed at one property
+
+Short random runs rarely make the few calls that matter in the right order. So here each property gets a search of its own. It prefers the
+functions that write what the property reads, then those that write what these read. It goes on from states that it has reached before, and
+its values come from the contracts, the storage and the arguments that worked. -/
+
+structure Aim where
+  target : Principal
+  fn : String
+  params : List String
+  types : List Shape
+  /-- What it may read or change. -/
+  cells : List Cell
+  writes : List Cell
+  /-- The numbers near those that it compares with. -/
+  near : List Value
+deriving Inhabited
+
+def aimAt (w : World) (p : Principal) (n : String) (f : FnDef) : Aim :=
+  let fns := (reached w everyCall [(p, n)] []).filterMap fun (p, n) => (w.find p n).map (p, ·)
+  let near := (fns.flatMap fun (_, fd) => (literals fd.body).flatMap parts_).flatMap fun
+    | .uint n => [Value.uint n, .uint (n + 1), .uint (n - 1)]
+    | .int n => [Value.int n, .int (n + 1), .int (n - 1)]
+    | v => [v]
+  { target := p, fn := n, params := f.params, types := f.types, cells := (fns.flatMap fun (p, fd) => touches p fd.body).eraseDups,
+    writes := (fns.flatMap fun (p, fd) => fd.body.writes p).eraseDups, near := near.eraseDups.filter fun | .uint n => n ≤ maxUint | _ => true }
+
+/-- The functions by how directly they matter, with those that don't at the end. -/
+def layers (cells : List Cell) (fns : List Aim) : List (List Aim) := Id.run do
+  let mut cells := cells
+  let mut rest := fns
+  let mut out : List (List Aim) := []
+  for _ in [0:3] do
+    let (now, later) := rest.partition fun f => f.writes.any cells.contains
+    if now.isEmpty then break
+    out := out ++ [now]
+    rest := later
+    cells := (now.flatMap (·.cells) ++ cells).eraseDups
+  return out ++ [rest]
+
+/-- A state, and how to get there. -/
+structure Spot where
+  calls : List Call := []
+  state : State
+  used : List Value := []
+  /-- The arguments with the names of their parameters, the last ones first. -/
+  named : List (String × Value) := []
+  height : Nat := 10
+
+/-- What the variables hold that it reads. -/
+def Aim.stored (f : Aim) (s : State) : List Value := f.cells.flatMap fun
+  | .var p n => ((s.var p n).map parts_).getD []
+  | _ => []
+
+def Pool.aimed (o : Pool) (w : World) (f : Aim) (spot : Spot) (sender : Principal) (t : Shape) : R Value := do
+  match t with
+  | .trait id =>
+    let some asked := (w.contract id.1).bind (·.decls.traits.lookup id.2) | o.value spot.used t
+    let fit := w.filter fun c => c.id ≠ f.target && asked.all fun (n, _) => (w.fit id c.id n) matches .fits _ | .declared
+    if fit.isEmpty then o.value spot.used t else return .principal (← pick fit).id
+  | .principal => if ← chance 4 then return .principal sender else o.value spot.used t
+  | .buff n => if ← chance 3 then return .buff (List.replicate n (← pick [0, 1, 2])) else o.value spot.used t
+  | _ =>
+    let known := if ← chance 2 then f.near else f.stored spot.state
+    let known := known.filter t.holds
+    if !known.isEmpty && (← chance 3) then pick known else o.value spot.used t
+
+/-- Often the arguments that worked before, with one of them changed. -/
+def Pool.args (o : Pool) (w : World) (f : Aim) (spot : Spot) (sender : Principal) (worked : Option (List Value)) : R (List Value) := do
+  let new ← (f.params.zip f.types).mapM fun (n, t) => do
+    -- what has the same name is often the same thing
+    let same := (spot.named.filter fun (m, v) => m = n && t.holds v).map (·.2)
+    if !same.isEmpty && (← chance 2) then pick (same.take 3) else o.aimed w f spot sender t
+  match worked with
+  | some old => if old.isEmpty || !(← chance 3) then return new else
+      let i := (← pick (List.range (old.length + 1)))
+      return if h : i < new.length then old.set i new[i] else old
+  | none => return new
+
+/-- Mostly the next block. But a deadline may have to pass, and the contracts name how long that takes. -/
+def nextHeight (f : Aim) (h : Nat) : R Nat := do
+  let waits := f.near.filterMap fun | .uint n => if 2 < n && n ≤ 5000 then some n else none | _ => none
+  if !waits.isEmpty && (← chance 6) then return h + (← pick waits) else return h + 1
+
+/-- Often somebody who has made a call already. -/
+def Spot.sender (spot : Spot) (people : List Principal) : R Principal := do
+  let again := (spot.calls.map (·.sender)).filter people.contains
+  if again.isEmpty || !(← chance 2) then pick people else pick again
+
+/-- `steps` calls to break `q`. -/
+def aimed (w : World) (o : Pool) (s0 : State) (fns : List Aim) (q : Property) (seed steps : Nat) : Option Broken := Id.run do
+  let me := aimAt w q.self q.called q.fn
+  let order := layers (me.cells ++ q.sums.flatMap (·.cells)) fns
+  let own := if q.isTest && (w.contract q.self).any anyCall && 0 < asks q.fn.body && !asksAs q.fn.body then fns.filter (·.target = q.self) else []
+  let people := o.senders.filter (· matches .standard _)
+  let mut g := mkStdGen seed
+  let mut spots : Array Spot := #[{ state := s0 }]
+  let mut seen : Std.HashSet (List (String × Nat)) := {}
+  let mut worked : List ((Principal × String) × List Value) := []
+  let mut last : Spot := { state := s0 }
+  for i in [0:steps] do
+    let mut spot := last
+    if i ≠ 0 && !fns.isEmpty then
+      let ((from_, f, c), g') := (do
+        let from_ ← if (← chance 3) && last.calls.length < 14 then pure last else
+          let n := spots.size
+          let k ← if ← chance 2 then pick (List.range (min n 12)) else pick (List.range n)
+          pure (spots.getD (n - 1 - k) last)
+        -- as long as none that matters directly works, what they need comes first
+        let direct := order.headD []
+        let layer ← if (direct.any fun f => (worked.lookup (f.target, f.fn)).isSome) && (← chance 2) then pure direct else pick order
+        let f ← pick (if layer.isEmpty then fns else layer)
+        -- one that never worked may be what is missing
+        let f ← if (worked.lookup (f.target, f.fn)).isSome && (← chance 3) then
+            let open_ := (order.dropLast.flatten).filter fun f => (worked.lookup (f.target, f.fn)).isNone
+            if open_.isEmpty then pure f else pick open_
+          else pure f
+        let sender ← from_.sender o.senders
+        let args ← o.args w f from_ sender (worked.lookup (f.target, f.fn))
+        return (from_, f, { target := f.target, fn := f.fn, args, sender, height := ← nextHeight f from_.height }) : R (Spot × Aim × Call)).run g
+      g := g'
+      let some t := c.run w from_.state | continue
+      spot := { calls := from_.calls ++ [c], state := t, used := (.principal c.sender :: c.args.flatMap parts_ ++ from_.used).take 40, named := (f.params.zip c.args ++ from_.named).take 40, height := c.height }
+      worked := ((f.target, f.fn), c.args) :: worked.filter (·.1 ≠ (f.target, f.fn))
+      -- a state is worth keeping if these functions haven't been called this often yet
+      let names := (spot.calls.map (·.fn)).mergeSort (· ≤ ·)
+      let key := names.eraseDups.map fun n => (n, min 3 (names.count n))
+      if !seen.contains key || i % 10 = 0 then
+        seen := seen.insert key
+        spots := if spots.size < 600 then spots.push spot else (spots.eraseIdxIfInBounds (1 + i % 300)).push spot
+      last := spot
+    for _ in [0:if q.isTest then 6 else if q.fn.types.isEmpty then 1 else 4] do
+      let (b, g') := (do
+        let sender ← spot.sender people
+        let args ← o.args w me spot sender none
+        if !q.isTest then return { calls := spot.calls, args, height := spot.height + 1 }
+        let any ← if own.isEmpty then pure none else do
+          let f ← pick own
+          pure (some (f.fn, ← o.args w f { spot with used := args.flatMap parts_ ++ spot.used, named := me.params.zip args ++ spot.named } sender (worked.lookup (f.target, f.fn))))
+        return { calls := spot.calls, args, any, sender, height := ← nextHeight me spot.height } : R Broken).run g
+      g := g'
+      if b.shows w q spot.state then return some (shorten w q s0 b)
+  return none
+
+/-- The same for each of them, a few times with other seeds, and as many at once as there are cores. Another round only starts within
+`limit` milliseconds. -/
+def searchEach (w : World) (qs : List Property) (rounds steps limit : Nat) : IO (List (String × Broken)) := do
+  let o := Pool.of w
+  let w := noted w qs
+  let some s0 := setUp w | return []
+  let fns := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (aimAt w c.id n f) else none
+  let start ← IO.monoMsNow
+  let mut left := qs.filter (·.noSum.isNone)
+  let mut found : List (String × Broken) := []
+  for r in [0:rounds] do
+    if left.isEmpty || (0 < r && start + limit < (← IO.monoMsNow)) then break
+    let tasks := left.map fun q => (q, Task.spawn fun _ => aimed w o s0 fns q (7 + r) steps)
+    let ended := tasks.map fun (q, t) => (q, t.get)
+    found := found ++ ended.filterMap fun (q, b) => b.map (q.name, ·)
+    left := ended.filterMap fun (q, b) => if b.isNone then some q else none
   return found
 
 end Clarity.Prove

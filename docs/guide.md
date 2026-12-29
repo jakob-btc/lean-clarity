@@ -147,8 +147,10 @@ There are three answers:
 - **Proved:** it holds after deployment, and every public function of the project keeps it, whoever calls it and with any arguments. So
   do the passing of time and the deployment of the project's other contracts. This also covers contracts that are given as a trait, and
   those outside the project that are called on the way and call back.
-- **Broken:** in the model, these calls lead to a state in which it isn't true. They come from trying short random runs. The VM can still
-  differ, mostly for calls that come back to a function that is still running, which it refuses. The answer then says so.
+- **Broken:** in the model, these calls lead to a state in which it isn't true. They come from a search that prefers the functions
+  that change what the property looks at, and what those need first. It also lets time pass. For a contract that users bring, such as a token,
+  it may use a simple one of its own, called `stand-in-…`. With `--json`, `standIns` has its source. The VM can still differ, mostly for
+  calls that come back to a function that is still running, which it refuses. The answer then says so.
 - **Don't know:** neither worked. It names the function for which the proof failed, and the case. It also lists the contracts that the project
   lacks. Adding them can help.
 
