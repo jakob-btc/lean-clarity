@@ -3,6 +3,7 @@ import Examples.Bank
 import Examples.NewBank
 import Examples.Settings
 import Examples.Owned
+import Examples.Mint
 import Examples.Split
 import Examples.Market
 import Examples.Vault

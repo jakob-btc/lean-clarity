@@ -166,7 +166,7 @@ simproc_decl runIds (_ ∈ World.ids _) := fun e => do
 simproc_decl readVar (State.var _ _ _) := fun e => do
   let_expr State.var s c n := (← instantiateMVars e).consumeMData | return .continue
   let some (w, h) ← typed? s | return .continue
-  let (some p, some m) := (principal? c, string? n) | return .continue
+  let (some p, some m) := (principal? (← whnfR c), string? n) | return .continue
   let some t := (← worldOf w).bind (·.varType p m) | return .continue
   let t := toExpr t
   let ht ← mkExpectedTypeHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (mkApp3 (mkConst ``World.varType) w c n) (← mkAppM ``Option.some #[t]))
@@ -178,7 +178,7 @@ simproc_decl readVar (State.var _ _ _) := fun e => do
 simproc_decl readMap (State.map _ _ _ _) := fun e => do
   let_expr State.map s c n k := (← instantiateMVars e).consumeMData | return .continue
   let some (w, h) ← typed? s | return .continue
-  let (some p, some m) := (principal? c, string? n) | return .continue
+  let (some p, some m) := (principal? (← whnfR c), string? n) | return .continue
   let some t := (← worldOf w).bind (·.mapType p m) | return .continue
   let t := toExpr t
   let ht ← mkExpectedTypeHint (← mkEqRefl (← mkAppM ``Option.some #[t])) (← mkEq (mkApp3 (mkConst ``World.mapType) w c n) (← mkAppM ``Option.some #[t]))
@@ -284,6 +284,13 @@ macro_rules
 /-- The same, where what one part of a formula says is known in the next. -/
 macro "clar_auto_formula" : tactic => `(tactic| simp +contextual -dsimp -implicitDefEqProofs only [clar, flipEq, clar_auto, clar_find, ↓runThen, ↓runYes, ↓runBindIte, ↓runIte, ↓runFit, runFind, runIds, runOpenCall,
       readVar, readMap, readNft, floatIte, ctorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, forall_const, clar_logic])
+
+/-- `clar_run`, where `W.Typed s` is known: what is read has its declared type, so nothing has to be said about each variable and map. A variable is
+then `s.varOf c "name"`, and an entry `s.mapOf c "name" key` if `s.hasMap c "name" key`. -/
+syntax "clar_run_typed" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
+macro_rules
+  | `(tactic| clar_run_typed) => `(tactic| clar_run [readVar, readMap, readNft, floatIte, Shape.expand, Shape.fields, Shape.each])
+  | `(tactic| clar_run_typed [$ls,*]) => `(tactic| clar_run [readVar, readMap, readNft, floatIte, Shape.expand, Shape.fields, Shape.each, $ls,*])
 
 /-! ## Properties as formulas -/
 
@@ -476,11 +483,11 @@ partial def go (g : MVarId) (known : Array Name) (fuel : Nat := 2000) : RunM Uni
       let kept ← mkFreshExprSyntheticOpaqueMVar (← mkAppOptM ``Out.Then #[none, P, e])
       let args := e.getAppArgs
       if isCall then
-        let gs ← on kept.mvarId! (do evalTactic (← `(tactic| first | refine $(mkIdent `keep) _ _ _ _ _ ?_ ?_ | refine Out.Then.close_fit _ ($(mkIdent `keep) _ _ _ _ _ ?_ ?_))))
+        let gs ← on kept.mvarId! (do evalTactic (← `(tactic| first | refine $(mkIdent `keep) _ _ _ _ _ ?_ ?_ | refine Out.Then.close_fit _ ($(mkIdent `keep) _ _ _ _ _ ?_ ?_) | refine $(mkIdent `keep) _ _ _ _ _ ?_ ?_ ?_ | refine Out.Then.close_fit _ ($(mkIdent `keep) _ _ _ _ _ ?_ ?_ ?_))))
         for g in gs do g.withContext do
           let t := (← instantiateMVars (← g.getType)).consumeMData
           if t.isAppOf ``Holds then modify fun s => (s.1, s.2.push ⟨g, known⟩) else
-            let left ← on g (do evalTactic (← `(tactic| first | assumption | exact List.not_mem_nil | decide +kernel | ((try dsimp only [callee]); first | assumption | decide +kernel))))
+            let left ← on g (do evalTactic (← `(tactic| first | assumption | exact List.not_mem_nil | exact trivial | decide +kernel | ((try dsimp only [callee]); first | assumption | decide +kernel | exact $(mkIdent `apart) _ (by decide +kernel)))))
             unless left.isEmpty do throwError "who acts isn't known: {t}"
       else
         let thm := if e.isAppOf ``foldVals then ``foldVals_all else if e.isAppOf ``mapVals then ``mapVals_all else ``filterVals_all
@@ -840,6 +847,20 @@ theorem Steps.of {w : World} {depth : Nat} {who : Principal → Prop} {I : State
   · exact absurd hk h
   · exact absurd h hq
   · exact hs o D keep _ h
+
+/-- As `Steps.of`, where no call comes from an account in `out`. -/
+theorem StepsWithout.of {out : List Principal} {w : World} {depth : Nat} {who : Principal → Prop} {I : State → Prop} {quiet : List Fn} (loud : List Fn)
+    (h : (w.all fun c => c.fns.all fun x => decide (x.2.kind ≠ .pub) || decide ((c.id, x.1) ∈ quiet) || decide ((c.id, x.1) ∈ loud)) = true)
+    (hs : ∀ (o : World) (D : Nat), (∀ p ∈ w.ids, p ∉ out) → CallsKeepWithout out who (Holds w I) (callN (w ++ o) D) → ∀ f ∈ loud, ∀ ctx args s, ctx.self ∉ out →
+      who ctx.sender → Holds w I s → (openCall (w ++ o) (within (w ++ o) w.ids (callN (w ++ o) D) depth) true ctx f.1 f.2 args s).Then (Holds w I)) :
+    StepsWithout out w depth who I quiet := by
+  intro o D apart keep c hc x hx hk hq
+  have := List.all_eq_true.1 (List.all_eq_true.1 h c hc) x hx
+  simp only [Bool.or_eq_true, decide_eq_true_eq] at this
+  rcases this with (h | h) | h
+  · exact absurd hk h
+  · exact absurd h hq
+  · exact hs o D apart keep _ h
 
 macro "clar_about" i:ident "[" ps:ident,* "]" : tactic => do
   let us ← (ps.getElems.push i).mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)

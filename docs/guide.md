@@ -465,6 +465,25 @@ theorem once_frozen (typed : world.Typed s) (balanced : Balanced s) (h : After [
   [hBTC project](../hbtc/Hermetica/Notice.lean) does this for a waiting time of at least a day.
 - **It says what can't happen**, not what can: "the owner can always unfreeze it" isn't such a rule.
 
+### What only some accounts can do
+
+"Nobody but a listed minter can create coins" isn't true of a chain with any other contracts: a listed one may let everyone in. What a check of
+`contract-caller` does give is a rule about the transactions in which none of the listed ones takes part. `transact_without` proves it, for a list
+`out` of accounts and contracts. [`Examples/Mint.lean`](../Examples/Mint.lean) shows it:
+
+```lean
+theorem only_listed {known : List Principal} {o : World} {s : State} (typed : world.Typed s) (boss : owner s ∈ known) (listed : ∀ p, Listed s p → p ∈ known)
+    (apart : ∀ c ∈ world ++ o, c.id ∉ known) {sender : Principal} (other : sender ∉ known) (d : Nat) (p : Principal) (f : String) (args : List Value) :
+    ((transact (world ++ o) d sender p f args s).result s).2.supply gold "gold" ≤ s.supply gold "gold"
+```
+
+- **Each step may assume that its caller isn't in `out`.** `StepsWithout.of` gives you that for every function that you run, and `clar_keep` does the rest.
+- **`apart` leaves the contracts in `out` out of this transaction**: any call to one of them fails, as if it weren't deployed. So the rule says
+  nothing about a transaction that calls one, even if that call changes nothing.
+- **The property has to say that `out` stays complete.** Here it also says that the owner and everyone on the list are in `known`.
+
+`deploy_without` says the same of deploying another contract, which can call yours.
+
 ## Use a standard token
 
 `Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply
@@ -509,6 +528,9 @@ theorem read_total {s : State} (h : world.Typed s) : s.var bank "total" = some (
   simp only [clar_find, key] at h1 h2 ⊢
   rcases h2 with h2 | h2 <;> clar_run [h1, h2]
 ```
+
+If you don't need names of your own for the values, `clar_run_typed` does all of this: with `h : world.Typed s` among the assumptions, it gives
+each variable and entry its declared type. The total is then `(s.varOf bank "total").nat`.
 
 The fields of a tuple are in alphabetical order.
 

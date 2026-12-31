@@ -452,6 +452,10 @@ structure Holds (w : World) (I : State → Prop) (s : State) : Prop where
 def CallsKeep (who : Principal → Prop) (J : State → Prop) (h : Caller) : Prop :=
   ∀ ctx p f args s, who ctx.sender → J s → (h true ctx p f args s).Then J
 
+/-- As `CallsKeep`, for calls that don't come from an account in `out`. -/
+def CallsKeepWithout (out : List Principal) (who : Principal → Prop) (J : State → Prop) (h : Caller) : Prop :=
+  ∀ ctx p f args s, ctx.self ∉ out → who ctx.sender → J s → (h true ctx p f args s).Then J
+
 theorem World.contract_ids {w : World} {p : Principal} {c : Contract} (h : w.contract p = some c) : p ∈ w.map (·.id) := by
   obtain ⟨hm, rfl⟩ := World.contract_some h; exact List.mem_map_of_mem hm
 
@@ -511,9 +515,9 @@ theorem Holds.op {w : World} {cells : List Cell} {held : List Principal} {I : St
     | exact ⟨h1, hI.same _ _ (h2.same fun c hm hw => hc c hw hm) h3 h.holds⟩
     | trivial
 
-theorem quiet_keeps {w o : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {who : Principal → Prop} (hI : AboutStx w cells held I)
-    (hn : ∀ p, who p → p ∉ held) {act : Bool}
-    (ha : act = true → ∀ p, who p) {fns : List Fn} (hq : allQuiet w cells act fns = true) : ∀ d, (∀ e < d, CallsKeep who (Holds w I) (callN (w ++ o) e)) →
+theorem quiet_keeps {w o : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {out : List Principal} {who : Principal → Prop} (hI : AboutStx w cells held I)
+    (hn : ∀ p, who p → p ∉ held) (apart : ∀ p ∈ w.ids, p ∉ out) {act : Bool}
+    (ha : act = true → ∀ p, p ∉ out → who p) {fns : List Fn} (hq : allQuiet w cells act fns = true) : ∀ d, (∀ e < d, CallsKeepWithout out who (Holds w I) (callN (w ++ o) e)) →
     ∀ (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) (s : State), (inter = true ∨ ctx.self = p) → (p, f) ∈ fns → who ctx.sender → Holds w I s →
       (callN (w ++ o) d inter ctx p f args s).Then (Holds w I) := by
   intro d
@@ -526,6 +530,7 @@ theorem quiet_keeps {w o : World} {cells : List Cell} {held : List Principal} {I
     split at hf <;> try contradiction
     rename_i fd hfd
     have ih := ih fun e he => hh e (by omega)
+    have hp : p ∉ out := by obtain ⟨c, hc, rfl, _⟩ := find_some hfd; exact apart _ (List.mem_map_of_mem hc)
     rw [callN_open]; unfold openCall; rw [find_append hfd]
     dsimp only
     repeat' first | trivial | split
@@ -534,36 +539,47 @@ theorem quiet_keeps {w o : World} {cells : List Cell} {held : List Principal} {I
     have hs' : who (callee inter ctx p).sender := by cases inter <;> exact hs
     refine eval_then (m := quietly w cells act fns p) (me := p) (who := who) (P := Holds w I) ?_ _ hc hs' _ _ s hf hJ
     refine ⟨fun ctx o vs s hc hs ho h => ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
-      fun ctx f vs s hc hs hf h => ih _ _ _ _ _ _ (.inr hc) (of_decide_eq_true hf) hs h, fun ctx q g vs s _ hs hg h => ?_, fun ctx q g vs s _ hs hg hn h => ?_, fun h => ha h p⟩
+      fun ctx f vs s hc hs hf h => ih _ _ _ _ _ _ (.inr hc) (of_decide_eq_true hf) hs h, fun ctx q g vs s hc hs hg h => ?_, fun ctx q g vs s hc hs hg hn h => ?_, fun h => ha h p hp⟩
     · simp only [quietly, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at ho
       subst hc; exact h.op hI ho.1 ho.2 (hn _ hs)
     · simp only [quietly, Bool.or_eq_true, decide_eq_true_eq] at hg
       rcases hg with _ | hg
-      · exact hh d (by omega) _ _ _ _ _ hs h
+      · exact hh d (by omega) _ _ _ _ _ (hc ▸ hp) hs h
       · exact ih _ _ _ _ _ _ (.inl rfl) hg hs h
-    · exact hh d (by omega) _ _ _ _ _ hs h
+    · exact hh d (by omega) _ _ _ _ _ (hc ▸ hp) hs h
 
 /-- Every public function of `w` that isn't in `quiet` keeps the property, if the calls in it to others do. -/
 def Steps (w : World) (depth : Nat) (who : Principal → Prop) (I : State → Prop) (quiet : List Fn) : Prop :=
   ∀ (o : World) (D : Nat), CallsKeep who (Holds w I) (callN (w ++ o) D) → ∀ c ∈ w, ∀ x ∈ c.fns, x.2.kind = .pub → (c.id, x.1) ∉ quiet → ∀ ctx args s,
     who ctx.sender → Holds w I s → (openCall (w ++ o) (within (w ++ o) w.ids (callN (w ++ o) D) depth) true ctx c.id x.1 args s).Then (Holds w I)
 
-/-- **If each public function of `w` keeps the property, so does every call to any contract**, however these call each other. A call to
-others is only covered if its sender isn't one of `held` (`hn`), as it could spend that account's STX. -/
-theorem callN_alwaysStx {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+/-- As `Steps`, where no call comes from an account in `out`: enough for what only these accounts can do. -/
+def StepsWithout (out : List Principal) (w : World) (depth : Nat) (who : Principal → Prop) (I : State → Prop) (quiet : List Fn) : Prop :=
+  ∀ (o : World) (D : Nat), (∀ p ∈ w.ids, p ∉ out) → CallsKeepWithout out who (Holds w I) (callN (w ++ o) D) → ∀ c ∈ w, ∀ x ∈ c.fns, x.2.kind = .pub →
+    (c.id, x.1) ∉ quiet → ∀ ctx args s, ctx.self ∉ out → who ctx.sender → Holds w I s →
+      (openCall (w ++ o) (within (w ++ o) w.ids (callN (w ++ o) D) depth) true ctx c.id x.1 args s).Then (Holds w I)
+
+theorem Steps.without {w : World} {depth : Nat} {who : Principal → Prop} {I : State → Prop} {quiet : List Fn} (h : Steps w depth who I quiet) :
+    StepsWithout [] w depth who I quiet :=
+  fun o D _ keep c hc x hx hk hq ctx args s _ => h o D (fun ctx p f args s => keep ctx p f args s List.not_mem_nil) c hc x hx hk hq ctx args s
+
+/-- **If each public function of `w` keeps the property when its caller isn't in `out`, so does every call to any contract in which none of `out`
+takes part**, however these call each other: no contract in `out` exists for this call (`apart`), and it comes from someone else. -/
+theorem callN_withoutStx {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {out : List Principal} {who : Principal → Prop}
     (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
-    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World) : ∀ (D : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value)
-      (s : State), (inter = true ∨ p ∉ w.map (·.id) ∧ ctx.self = p) → who ctx.sender → Holds w I s → (callN (w ++ o) D inter ctx p f args s).Then (Holds w I) := by
+    (hw : ∀ p, p ∉ w.ids → p ∉ out → who p) (ha : act = true → ∀ p, p ∉ out → who p) (hq : allQuiet w cells act quiet = true) (step : StepsWithout out w depth who I quiet) (o : World) (apart : ∀ c ∈ w ++ o, c.id ∉ out) : ∀ (D : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value)
+      (s : State), (inter = true ∨ p ∉ w.map (·.id) ∧ ctx.self = p) → ctx.self ∉ out → who ctx.sender → Holds w I s → (callN (w ++ o) D inter ctx p f args s).Then (Holds w I) := by
+  have own : ∀ p ∈ w.ids, p ∉ out := fun p h => by obtain ⟨c, hc, rfl⟩ := List.mem_map.1 h; exact apart c (List.mem_append_left _ hc)
   intro D
   induction D using Nat.strongRecOn with
   | ind D ih => cases D with
   | zero => intros; rw [callN_zero]; trivial
   | succ D =>
-    have all : ∀ e < D + 1, CallsKeep who (Holds w I) (callN (w ++ o) e) := fun e he ctx p f args s h1 h2 => ih e he true ctx p f args s (.inl rfl) h1 h2
+    have all : ∀ e < D + 1, CallsKeepWithout out who (Holds w I) (callN (w ++ o) e) := fun e he ctx p f args s h0 h1 h2 => ih e he true ctx p f args s (.inl rfl) h0 h1 h2
     replace ih := ih D (by omega)
-    intro inter ctx p f args s hi hs hJ
+    intro inter ctx p f args s hi hb hs hJ
     by_cases hm : inter = true ∧ (p, f) ∈ quiet
-    · exact quiet_keeps hI hn ha hq (D + 1) all _ _ _ _ _ _ (.inl hm.1) hm.2 hs hJ
+    · exact quiet_keeps hI hn own ha hq (D + 1) all _ _ _ _ _ _ (.inl hm.1) hm.2 hs hJ
     rw [callN_open]
     by_cases hp : p ∈ w.map (·.id)
     · obtain rfl : inter = true := hi.resolve_right fun h => h.1 hp
@@ -581,20 +597,33 @@ theorem callN_alwaysStx {w : World} {cells : List Cell} {held : List Principal} 
           cases r <;> first | exact hJ | trivial
         | pub =>
           exact .upto (openCall_upto (within_upto (w ++ o) (w.map (·.id)) D depth D (Nat.le_refl _)) ..)
-            (step o D (all D (by omega)) c hc _ (lookup_mem hl) hk (fun h => hm ⟨rfl, h⟩) ctx args s hs hJ)
+            (step o D own (all D (by omega)) c hc _ (lookup_mem hl) hk (fun h => hm ⟨rfl, h⟩) ctx args s hb hs hJ)
     · unfold openCall
+      split
+      · trivial
+      rename_i fd hf
+      have ho : p ∉ out := by obtain ⟨c, hc, rfl, _⟩ := find_some hf; exact apart c hc
       repeat' first | trivial | split
       refine Out.Then.closeCall ?_ hJ
       have hc : (callee inter ctx p).self = p := by cases inter <;> simp_all [callee]
       have hs' : who (callee inter ctx p).sender := by cases inter <;> exact hs
       refine eval_then (m := .all) (me := p) (who := who) (P := Holds w I) ?_ _ hc hs' _ _ s (Expr.mild_all _) hJ
       refine ⟨fun ctx o vs s hc hs _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
-        fun ctx f vs s hc hs _ h => ih _ _ _ _ _ _ (.inr ⟨hp, hc⟩) hs h, fun ctx q f vs s _ hs _ h => ih _ _ _ _ _ _ (.inl rfl) hs h,
-        fun ctx q f vs s _ hs _ _ h => ih _ _ _ _ _ _ (.inl rfl) hs h, fun _ => hw p hp⟩
+        fun ctx f vs s hc hs _ h => ih _ _ _ _ _ _ (.inr ⟨hp, hc⟩) (hc ▸ ho) hs h, fun ctx q f vs s hc hs _ h => ih _ _ _ _ _ _ (.inl rfl) (hc ▸ ho) hs h,
+        fun ctx q f vs s hc hs _ _ h => ih _ _ _ _ _ _ (.inl rfl) (hc ▸ ho) hs h, fun _ => hw p hp ho⟩
       have h1 : (evalOp ctx o vs s).Leaves (ChangedOnly (o.writes ctx.self) s) := evalOp_leaves (.changedOnly _) (fun _ => id) .refl
       have h2 := evalOp_stxKept (o := o) (vs := vs) (s := s) (hn _ hs)
       generalize evalOp ctx o vs s = r at h1 h2
       cases r <;> first | exact h.outside hI hp (hc ▸ h1) h2 | trivial
+
+/-- **If each public function of `w` keeps the property, so does every call to any contract**, however these call each other. A call to
+others is only covered if its sender isn't one of `held` (`hn`), as it could spend that account's STX. -/
+theorem callN_alwaysStx {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World)
+    (D : Nat) (inter : Bool) (ctx : Ctx) (p : Principal) (f : String) (args : List Value) (s : State) (hi : inter = true ∨ p ∉ w.map (·.id) ∧ ctx.self = p)
+    (hs : who ctx.sender) (h : Holds w I s) : (callN (w ++ o) D inter ctx p f args s).Then (Holds w I) :=
+  callN_withoutStx hI hn (fun p h _ => hw p h) (fun h p _ => ha h p) hq step.without o (fun _ _ => List.not_mem_nil) D inter ctx p f args s hi List.not_mem_nil hs h
 
 /-- `callN_alwaysStx` for a property that doesn't depend on STX. -/
 theorem callN_always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I)
@@ -848,11 +877,12 @@ theorem ReachedStx.iff {held : List Principal} {w o : World} {u : State} : Reach
     | later _ l k ih => exact .later ih l k
     | deploy _ h1 h2 h3 ih => exact .deploy ih h1 h2 h3
 
-/-- Deploying another contract keeps `I`, too. Its top-level code can call anything, also `w`. -/
-theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+/-- Deploying a contract keeps `I`, if none of `out` takes part: neither the contract, nor who deploys it, nor what its top-level code calls. -/
+theorem deploy_withoutStx {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {out : List Principal} {who : Principal → Prop}
     (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
-    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World)
-    (d : Nat) {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids) {s : State} (h : Holds w I s) :
+    (hw : ∀ p, p ∉ w.ids → p ∉ out → who p) (ha : act = true → ∀ p, p ∉ out → who p) (hq : allQuiet w cells act quiet = true) (step : StepsWithout out w depth who I quiet) (o : World) (apart : ∀ c ∈ w ++ o, c.id ∉ out)
+    (d : Nat) {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids)
+    (ho : c.id ∉ out) (hb : .standard (principalCode c.id) ∉ out) {s : State} (h : Holds w I s) :
     (deploy (w ++ o) d c s).Then (Holds w I) := by
   have go : ∀ xs s, Holds w I s → (deploy.go (w ++ o) d c xs s).Then (Holds w I) := by
     intro xs
@@ -863,11 +893,11 @@ theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I
       intro s h
       simp only [deploy.go]
       refine Out.Then.step (P := Holds w I) ?_ fun v t ht => ?_
-      · refine eval_then (m := .all) (me := c.id) (who := who) (P := Holds w I) ?_ _ rfl (hw _ hs) _ _ s (Expr.mild_all _) h
+      · refine eval_then (m := .all) (me := c.id) (who := who) (P := Holds w I) ?_ _ rfl (hw _ hs hb) _ _ s (Expr.mild_all _) h
         refine ⟨fun ctx o vs s hc' hs _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
-          fun ctx f vs s hc' hs _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inr ⟨hc, hc'⟩) hs h,
-          fun ctx q f vs s _ hs _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) hs h,
-          fun ctx q f vs s _ hs _ _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) hs h, fun _ => hw _ hc⟩
+          fun ctx f vs s hc' hs _ h => callN_withoutStx hI hn hw ha hq step o apart d _ _ _ _ _ _ (.inr ⟨hc, hc'⟩) (hc' ▸ ho) hs h,
+          fun ctx q f vs s hc' hs _ h => callN_withoutStx hI hn hw ha hq step o apart d _ _ _ _ _ _ (.inl rfl) (hc' ▸ ho) hs h,
+          fun ctx q f vs s hc' hs _ _ h => callN_withoutStx hI hn hw ha hq step o apart d _ _ _ _ _ _ (.inl rfl) (hc' ▸ ho) hs h, fun _ => hw _ hc ho⟩
         have h1 : (evalOp ctx o vs s).Leaves (ChangedOnly (o.writes ctx.self) s) := evalOp_leaves (.changedOnly _) (fun _ => id) .refl
         have h2 := evalOp_stxKept (o := o) (vs := vs) (s := s) (hn _ hs)
         generalize evalOp ctx o vs s = r at h1 h2
@@ -883,6 +913,32 @@ theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I
   unfold deploy
   generalize deploy.go _ _ _ _ _ = y at this
   cases y <;> first | exact this | exact h | trivial
+
+/-- Deploying another contract keeps `I`, too. Its top-level code can call anything, also `w`. -/
+theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World)
+    (d : Nat) {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids) {s : State} (h : Holds w I s) :
+    (deploy (w ++ o) d c s).Then (Holds w I) :=
+  deploy_withoutStx hI hn (fun p h _ => hw p h) (fun h p _ => ha h p) hq step.without o (fun _ _ => List.not_mem_nil) d hc hs List.not_mem_nil List.not_mem_nil h
+
+/-- **What a transaction can't do if none of `out` takes part in it**: none of these contracts exists for it, and someone else signs it. `out` can
+depend on the state, such as all accounts that a list in storage names. -/
+theorem transact_without {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {out : List Principal} (hI : About w cells I) {quiet : List Fn}
+    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (fun _ => True) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
+    {sender : Principal} (hs : sender ∉ out) (d : Nat) (p : Principal) (f : String) (args : List Value) {s : State} (h : Holds w I s) :
+    Holds w I ((transact (w ++ o) d sender p f args s).result s).2 := by
+  refine Out.Then.result ?_ h
+  unfold transact; split
+  · exact callN_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ _ => trivial) (fun _ _ _ => trivial) hq step o apart d _ _ _ _ _ _ (.inl rfl) hs trivial h
+  · trivial
+
+/-- As `transact_without`, for the deployment of another contract, which can call `w`. -/
+theorem deploy_without {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {out : List Principal} (hI : About w cells I) {quiet : List Fn}
+    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (fun _ => True) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
+    {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids) (ho : c.id ∉ out) (hb : .standard (principalCode c.id) ∉ out)
+    (d : Nat) {s : State} (h : Holds w I s) : (deploy (w ++ o) d c s).Then (Holds w I) :=
+  deploy_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ _ => trivial) (fun _ _ _ => trivial) hq step o apart d hc hs ho hb h
 
 /-- **What holds now, holds from now on.** How the contracts got here doesn't matter. -/
 theorem After.always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
