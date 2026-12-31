@@ -21,6 +21,7 @@ import Hermetica.ClaimExamples
 import Hermetica.Timeline
 import Hermetica.DirectSbtc
 import Hermetica.Timelocks
+import Hermetica.Notice
 import Hermetica.Reserves
 import Hermetica.Losses
 import Hermetica.Redeemable

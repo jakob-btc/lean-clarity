@@ -438,6 +438,27 @@ at most the supply. So take care of three things:
 - **All of `new` is deployed with nothing in between.** If there were calls in between, use `Joins` once for each contract. The first one's
   `Joins.always` gives what the next one assumes of it.
 
+### Rules about change over time
+
+A rule compares a state `s` with any later one `t`: once frozen, always frozen, or a count that never goes down. Write it as `R s t`, and
+`After.rule` proves it from three things: it holds if nothing has happened, every public function keeps it, and so does time passing.
+[`Examples/Settings.lean`](../Examples/Settings.lean) shows three:
+
+```lean
+/-- Once frozen, it stays so, and the fee stays the same. -/
+def Frozen (s t : State) : Prop := frozen s = true → frozen t = true ∧ fee t = fee s
+
+theorem once_frozen (typed : world.Typed s) (balanced : Balanced s) (h : After [] world o s t) : Frozen s t
+```
+
+`clar_about`, `clar_leaves` and `clar_later` take the rule, and in brackets the other definitions that it uses.
+
+- **"Not without notice" also has to say what is waiting.** That the fee is the same isn't enough to go on from one call to the next: the rule
+  also says that whatever was asked for meanwhile comes after the notice. See `Notice` in the example.
+- **If a rule needs something to be true at the start, make it a condition on `s`**, and show in the rule that it stays so. The
+  [hBTC project](../hbtc/Hermetica/Notice.lean) does this for a waiting time of at least a day.
+- **It says what can't happen**, not what can: "the owner can always unfreeze it" isn't such a rule.
+
 ## Use a standard token
 
 `Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply

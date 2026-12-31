@@ -1,5 +1,6 @@
 import Clarity
 import Clarity.Allowances
+import Examples.Settings
 import Show
 
 /-!
@@ -665,5 +666,31 @@ def about : String := "(define-read-only (invariant-v) (is-eq (contract-call? .b
 #guard_msgs in #check Principal.standard 46768052394588893382517914646921056628989841375232
 /-- error: bad address SP000000000000000000002Q6VF79, perhaps SP000000000000000000002Q6VF78 -/
 #guard_msgs in #check (addr!"SP000000000000000000002Q6VF79" : Principal)
+
+/-! ## Rules that are false -/
+
+section
+open Examples.Settings
+
+/-- A block more than the notice. -/
+def TooLong (s t : State) : Prop := s.burnHeight ≤ t.burnHeight ∧
+  (asked s = false → s.burnHeight + 145 ≤ t.burnHeight ∨ fee t = fee s ∧ (asked t = true → s.burnHeight + 145 ≤ due t))
+/-- Without the condition that it's frozen. -/
+def NeverChanges (s t : State) : Prop := fee t = fee s
+
+/-- The function `f` of the example keeps the rule. -/
+abbrev Keeps (R : State → State → Prop) (f : String) (args : List Value) : Prop := ∀ (o : World) (h : Caller) (ctx : Ctx) (s t : State), Holds world (R s) t →
+  (openCall (world ++ o) (within (world ++ o) world.ids h 12) true ctx settings f args t).Then (Holds world (R s))
+local macro "runs" : tactic => `(tactic| (intro o h ctx s t ht; have typed := ht.typed; have holds := ht.holds; simp only [settings]; clar_keep))
+
+example : True := by
+  fail_if_success have : Keeps TooLong "request-fee" [.uint 1] := by runs; clar_leaves TooLong [asked, due, fee]
+  fail_if_success have : Keeps NeverChanges "confirm-fee" [] := by runs; clar_leaves NeverChanges [fee]
+  trivial
+-- it isn't the steps that fail: they show the rules that are true
+example : Keeps Notice "request-fee" [.uint 1] := by runs; clar_leaves Notice [asked, due, fee]
+example : Keeps Notice "confirm-fee" [] := by runs; clar_leaves Notice [asked, due, fee]
+example : Keeps NeverChanges "request-fee" [.uint 1] := by runs; clar_leaves NeverChanges [fee]
+end
 
 end Tests

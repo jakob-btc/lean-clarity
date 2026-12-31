@@ -667,10 +667,25 @@ elab "clar_types" : tactic => do
   setGoals []
 
 open Lean Elab Tactic Meta in
-/-- For `I s`, where `I` is made of the formulas `ps`: show each of them. What is known of the same formula often is enough, so that is tried first. -/
+/-- For `I s`, where `I` is made of the formulas `ps`: show each of them. What is known of the same formula often is enough, so that is tried first.
+For a rule `R s t`, which compares two states, `ps` are other definitions that it uses. -/
 elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => do
   let iName ← realizeGlobalConstNoOverloadWithInfo i
   let us ← ps.getElems.mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
+  if (← instantiateMVars (← (← getMainGoal).getType)).consumeMData.getAppNumArgs > 1 then
+    let g ← getMainGoal
+    let all := us.push (← `(Lean.Parser.Tactic.simpLemma| $i:ident))
+    evalTactic (← `(tactic| simp only [$all,*] at *))
+    -- the last step can close the goal
+    evalTactic (← `(tactic| try simp only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, floatIte, false_and, ite_true, ite_false, reduceCtorEq, String.reduceEq,
+      Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq, $ls,*] at *))
+    for left in ← getUnsolvedGoals do
+      setGoals [left]
+      try evalTactic (← `(tactic| first | clar_close | (split <;> first | clar_close | (simp_all [clar, clar_state, clar_auto]; done) | (simp_all [clar, clar_state, clar_auto]; clar_close))))
+      catch _ => throwError "not shown: {iName}\n{left}"
+    unless ← g.isAssigned do throwError "not shown: {iName}"
+    setGoals []
+    return
   let holes ← us.mapM fun _ => `(?_)
   evalTactic (← if us.size = 1 then `(tactic| unfold $i) else `(tactic| (unfold $i; refine ⟨$holes,*⟩)))
   for (g, k) in (← getUnsolvedGoals).zipIdx do
