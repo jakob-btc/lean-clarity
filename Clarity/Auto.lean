@@ -639,7 +639,7 @@ def readFacts (g : MVarId) : MetaM MVarId := g.withContext do
   for e in ← found.get do
     let args := e.getAppArgs
     let some (w, h) ← typed? args[0]! | continue
-    let (some p, some n, some world) := (principal? args[1]!, string? args[2]!, ← worldOf w) | continue
+    let (some p, some n, some world) := (principal? (← whnfR args[1]!), string? args[2]!, ← worldOf w) | continue
     let given (f : Name) (rhs : Lean.Expr) : MetaM Lean.Expr := do mkExpectedTypeHint (← mkEqRefl rhs) (← mkEq (mkApp3 (mkConst f) w args[1]! args[2]!) rhs)
     let pf ← if e.isAppOf ``State.varOf then
         let some t := world.varType p n | continue
@@ -666,7 +666,7 @@ partial def typedGoals (g : MVarId) : MetaM (List MVarId) := g.withContext do
   let some world ← worldOf w | throwError "no world"
   let some fromType := args[0]? | throwError "a state that isn't known: {s}"
   let typed (thm f : Name) (t : Principal → String → Option (Lean.Expr × Array Lean.Expr)) : MetaM (List MVarId) := do
-    let (some p, some n) := (principal? args[1]!, string? args[2]!) | throwError "what is written isn't known"
+    let (some p, some n) := (principal? (← whnfR args[1]!), string? args[2]!) | throwError "what is written isn't known"
     let some (t, ts) := t p n | throwError "no such variable or map: {n}"
     let rhs ← mkAppM ``Option.some #[t]
     let ht ← mkExpectedTypeHint (← mkEqRefl rhs) (← mkEq (mkApp3 (mkConst f) w args[1]! args[2]!) rhs)
@@ -678,10 +678,14 @@ partial def typedGoals (g : MVarId) : MetaM (List MVarId) := g.withContext do
   | some ``State.setMap => typed ``World.Typed.setMap' ``World.mapType fun p n => (world.mapType p n).map fun (t, u) => (toExpr (t, u), #[toExpr t, toExpr u])
   | some ``State.setNft => typed ``World.Typed.setNft' ``World.nftType fun p n => (world.nftType p n).map fun t => (toExpr t, #[toExpr t])
   | _ =>
-    let some from_ ← args.findM? fun a => return (← inferType a).isConstOf ``State | throwError "a state that isn't known: {s}"
-    let before ← mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``World.Typed) w from_)
-    let same (f : Name) := do mkEqRefl (mkApp (mkConst f) from_)
-    g.assign (← mkAppOptM ``World.Typed.congr #[w, from_, s, before, ← same ``State.var, ← same ``State.map, ← same ``State.nft])
+    let some i ← args.findIdxM? fun a => return (← inferType a).isConstOf ``State | throwError "a state that isn't known: {s}"
+    let before ← mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``World.Typed) w args[i]!)
+    -- for any amounts: otherwise the kernel compares the balances too, and counts a number like 100000000 down
+    let keeps ← forallTelescope (← inferType s.getAppFn) fun xs _ => do
+      withLocalDeclD `h (mkApp2 (mkConst ``World.Typed) w xs[i]!) fun h => do
+        let same (f : Name) := do mkEqRefl (mkApp (mkConst f) xs[i]!)
+        mkLambdaFVars (xs.push h) (← mkAppOptM ``World.Typed.congr #[w, xs[i]!, mkAppN s.getAppFn xs, h, ← same ``State.var, ← same ``State.map, ← same ``State.nft])
+    g.assign (mkAppN keeps (args.push before))
     typedGoals before.mvarId!
 
 end
