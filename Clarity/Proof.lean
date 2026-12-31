@@ -135,6 +135,12 @@ def bindStep (inIte : Bool) (e : Lean.Expr) : SimpM Step := do
     return .visit (← then_ (← mkAppOptM ``ite #[none, c, inst, side a, side b]) (← mkAppOptM ``ite_bind #[none, none, c, inst, a, b, f]))
   return .done { expr := mkAppN e.getAppFn (e.getAppArgs.set! 2 r.expr), proof? }
 
+/-- `reduceCtorEq`, but not for numbers. For `x * 100000000 / y + 1 = 0` its proof makes the kernel unfold the product, which takes all the
+memory there is. `Nat.reduceEqDiff` decides these with a lemma. -/
+simproc_decl ctorEq (_ = _) := fun e => do
+  if e.isAppOfArity ``Eq 3 && e.getAppArgs[0]!.consumeMData.isConstOf ``Nat then return .continue
+  reduceCtorEq e
+
 simproc_decl runBind (Out.bind _ _) := bindStep false
 simproc_decl runBindIte (Out.bind _ _) := bindStep true
 
@@ -169,6 +175,26 @@ simproc_decl runFit (World.fit _ _ _ _) := fun e => do
   if e.hasFVar || e.hasExprMVar then return .continue
   let k ← match (unsafe evalExpr Fit (mkConst ``Fit) e) with | m => m
   return .done { expr := toExpr k, proof? := ← mkExpectedTypeHint (← mkEqRefl (toExpr k)) (← mkEq e (toExpr k)) }
+
+/-- Whether `evalOp` waits for more to be known of its arguments: `v > 5` can't go on while nobody knows that `v` is a number. -/
+def waits (e : Lean.Expr) : MetaM Bool := do
+  let table (e : Lean.Expr) (o : Name) : MetaM (Option Lean.Expr) := do
+    let some r ← delta? e | return none
+    let r := r.headBeta
+    let r := match ← reduceMatcher? r with | .reduced r => r.headBeta | _ => r
+    let some m ← matchMatcherApp? r | return none
+    if m.discrs.size > 0 && (← whnfR (← inferType m.discrs[0]!)).isConstOf o then return some m.discrs[0]!
+    return none
+  if (← table e ``Op).isSome then return true
+  -- the built-ins that don't look at the state have a table of their own
+  let_expr evalOp _ o args _ := e | return false
+  let_expr Op.pure p := (← whnfR o) | return false
+  return (← table (mkApp2 (mkConst ``evalPure) p args) ``PureOp).isSome
+
+/-- Leave an operation alone that waits. Unfolded, it would be the whole table of operations, with a case for each. -/
+simproc_decl runOp (evalOp _ _ _ _) := fun e => do
+  if ← waits (← instantiateMVars e).consumeMData then return .done { expr := e }
+  return .continue
 
 /-- `x.Sat Q`: run `x`, then state `Q` of its result without simplifying it. -/
 simproc_decl runSat (Out.Sat _ _) := fun e => do
@@ -460,8 +486,8 @@ attribute [clar] ite_true ite_false
 
 syntax "clar_step" ("[" (Lean.Parser.Tactic.simpStar <|> Lean.Parser.Tactic.simpErase <|> Lean.Parser.Tactic.simpLemma),* "]")? : tactic
 macro_rules
-  | `(tactic| clar_step) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte])
-  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
+  | `(tactic| clar_step) => `(tactic| simp -dsimp -implicitDefEqProofs only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, ↓runOp, ctorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte])
+  | `(tactic| clar_step [$ls,*]) => `(tactic| simp -dsimp -implicitDefEqProofs only [clar_spec, clar, clar_find, ↓runStop, ↓runSat, ↓runLeaves, ↓runBind, ↓runIte, ↓runFit, ↓runOp, ctorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
 
 /-- For a call with arguments that the theorem says nothing about. The VM checks their types first, so either the call aborts, or
 they have their declared types, which `h` then says: that a `uint` is `.uint n` for some `n`, and so on. `obtain` takes `h` apart. -/
@@ -470,7 +496,7 @@ macro "clar_args " h:ident : tactic => `(tactic| (
   rotate_left
   · first | (clar_step; done) | (simp only [Out.leaves_abort]; assumption) | assumption
   rename_i $h:ident
-  try simp only [clar_typed] at $h:ident
+  try simp -implicitDefEqProofs only [clar_typed] at $h:ident
   try clar_step))
 
 /-- Succeeds while a run is unfinished: the goal is `x.Sat Q` or `x.Leaves P`. -/
@@ -486,12 +512,28 @@ elab "clar_calls " f:str : tactic => do
     e.isAppOfArity ``callN 8 && e.getAppArgs[5]!.consumeMData == .lit (.strVal f.getString)
   unless (goal.find? isCall).isSome do throwError "no call to {f.getString}"
 
-/-- Run to the end, splitting on every condition that is still open. -/
+/-- Fails if the run waits at an operation, and says for what. -/
+elab "clar_waits" : tactic => Lean.Elab.Tactic.withMainContext do
+  let goal := (← Lean.instantiateMVars (← (← Lean.Elab.Tactic.getMainGoal).getType)).consumeMData
+  unless goal.isAppOf ``Out.Sat || goal.isAppOf ``Out.Leaves do return
+  let found ← IO.mkRef (none : Option Lean.Expr)
+  goal.forEach fun e => do
+    if (← found.get).isNone && e.isAppOfArity ``evalOp 4 && !e.hasLooseBVars then if ← waits e then found.set (some e)
+  let some e ← found.get | return
+  let args := e.getAppArgs[2]!
+  let mut known : Array Lean.MessageData := #[]
+  for d in ← Lean.getLCtx do
+    if let some (_, a, b) := (← Lean.instantiateMVars d.type).eq? then
+      if args.hasAnyFVar fun v => b.containsFVar v && !a.containsFVar v then known := known.push m!"\n  {d.type}"
+  throwError "the run can't go on at {e.getAppArgs[1]!} with {args}, since the type of a value there isn't known{if known.isEmpty then m!"" else m!". What is known of it:{Lean.MessageData.joinSep known.toList m!""}"}\n\
+    Say what it is, for instance with `h : s.var contract \"name\" = some (.uint n)`, and use that: `clar_run [h]`"
+
+/-- Run to the end, splitting on every condition that is still open. Fails if a value's type would have to be known. -/
 syntax "clar_run" (" [" (Lean.Parser.Tactic.simpStar <|> Lean.Parser.Tactic.simpErase <|> Lean.Parser.Tactic.simpLemma),* "]")? : tactic
 macro_rules
-  | `(tactic| clar_run) => `(tactic| ((try clar_step); repeat' (clar_open; split <;> try clar_step [*])))
+  | `(tactic| clar_run) => `(tactic| ((try clar_step); repeat' (clar_open; split <;> try clar_step [*])) <;> clar_waits)
   | `(tactic| clar_run [$ls,*]) =>
-    `(tactic| ((try clar_step [$ls,*]); repeat' (clar_open; split <;> try clar_step [$ls,*, *])))
+    `(tactic| ((try clar_step [$ls,*]); repeat' (clar_open; split <;> try clar_step [$ls,*, *])) <;> clar_waits)
 
 /-- Fails the build if a theorem has a gap or relies on anything beyond Lean's three standard axioms. -/
 elab "check_axioms " t:ident : command => do

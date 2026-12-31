@@ -279,11 +279,11 @@ simproc_decl flipEq (_ = _) := fun e => do
 syntax "clar_auto" (" [" Lean.Parser.Tactic.simpLemma,* "]")? : tactic
 macro_rules
   | `(tactic| clar_auto) => `(tactic| clar_auto [])
-  | `(tactic| clar_auto [$ls,*]) => `(tactic| simp -dsimp only [clar, flipEq, clar_auto, clar_find, ↓runThen, ↓runYes, ↓runBindIte, ↓runIte, ↓runFit, runFind, runIds, runOpenCall,
-      readVar, readMap, readNft, floatIte, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
+  | `(tactic| clar_auto [$ls,*]) => `(tactic| simp -dsimp -implicitDefEqProofs only [clar, flipEq, clar_auto, clar_find, ↓runThen, ↓runYes, ↓runBindIte, ↓runIte, ↓runFit, runFind, runIds, runOpenCall,
+      readVar, readMap, readNft, floatIte, ctorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, $ls,*])
 /-- The same, where what one part of a formula says is known in the next. -/
-macro "clar_auto_formula" : tactic => `(tactic| simp +contextual -dsimp only [clar, flipEq, clar_auto, clar_find, ↓runThen, ↓runYes, ↓runBindIte, ↓runIte, ↓runFit, runFind, runIds, runOpenCall,
-      readVar, readMap, readNft, floatIte, reduceCtorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, forall_const, clar_logic])
+macro "clar_auto_formula" : tactic => `(tactic| simp +contextual -dsimp -implicitDefEqProofs only [clar, flipEq, clar_auto, clar_find, ↓runThen, ↓runYes, ↓runBindIte, ↓runIte, ↓runFit, runFind, runIds, runOpenCall,
+      readVar, readMap, readNft, floatIte, ctorEq, String.reduceEq, String.reduceLT, Nat.reduceEqDiff, Nat.reduceAdd, Nat.reduceLeDiff, ↓reduceIte, forall_const, clar_logic])
 
 /-! ## Properties as formulas -/
 
@@ -331,7 +331,7 @@ elab "clarity_formula " x:ident " := " w:ident id:str f:str : command => liftTer
   let define (vars known : Array Lean.Expr) (says : Lean.Expr) : Term.TermElabM Unit := do
     withLocalDeclD `Q (← mkArrow (mkSort .zero) (mkSort .zero)) fun q => do
       let goal ← mkFreshExprSyntheticOpaqueMVar (mkApp q says)
-      let [left] ← Tactic.run goal.mvarId! (do Tactic.evalTactic (← `(tactic| (unfold $(mkIdent says.getAppFn.constName!); clar_auto_formula; (try simp only [flipEq, then_and, and_then, Nat.zero_le, forall_and, imp_and, forall_const, clar_logic]))))) | throwErrorAt x "the property isn't followed"
+      let [left] ← Tactic.run goal.mvarId! (do Tactic.evalTactic (← `(tactic| (unfold $(mkIdent says.getAppFn.constName!); clar_auto_formula; (try simp -implicitDefEqProofs only [flipEq, then_and, and_then, Nat.zero_le, forall_and, imp_and, forall_const, clar_logic]))))) | throwErrorAt x "the property isn't followed"
       let e := (← instantiateMVars (← left.getType)).consumeMData.appArg!
       let e := e.replace fun | .mdata _ e => some e | _ => none
       if (← instantiateMVars e).hasAnyFVar fun v => !vars.any (·.fvarId! == v) then throwErrorAt x "the property isn't followed to its end: {e}"
@@ -532,8 +532,8 @@ where
     let some (c, fd) ← fnOf w q n | throwError "no function {n}"
     let found ← mkAppM ``Option.some #[c]
     let found ← mkExpectedTypeHint (← mkEqRefl found) (← mkEq (mkApp3 (mkConst ``World.find) w p f) found)
-    let gs ← if test then on g (do evalTactic (← `(tactic| (refine openCall_tried (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) $(mkIdent `types) ?_; simp only [$(mkIdent c.constName!):ident, forArgs, Shape.each])))) else
-      on g (do evalTactic (← `(tactic| (refine openCall_then (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) ?_; simp only [$(mkIdent c.constName!):ident, forArgs, Shape.each]))))
+    let gs ← if test then on g (do evalTactic (← `(tactic| (refine openCall_tried (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) $(mkIdent `types) ?_; simp -implicitDefEqProofs only [$(mkIdent c.constName!):ident, forArgs, Shape.each])))) else
+      on g (do evalTactic (← `(tactic| (refine openCall_then (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) ?_; simp -implicitDefEqProofs only [$(mkIdent c.constName!):ident, forArgs, Shape.each]))))
     let [g] := gs | throwError "enter"
     let mut g := g
     for x in fd.params do
@@ -686,11 +686,11 @@ elab "clar_types" : tactic => do
   let mut out := #[]
   for g in gs do
     setGoals [g]
-    evalTactic (← `(tactic| (intros; (try simp only [Option.some.injEq, reduceCtorEq] at *); (try subst_vars))))
+    evalTactic (← `(tactic| (intros; (try simp -implicitDefEqProofs only [Option.some.injEq, ctorEq, Nat.reduceEqDiff] at *); (try subst_vars))))
     for g in ← getUnsolvedGoals do
       setGoals [← readFacts g]
       evalTactic (← `(tactic| (
-        try simp only [Shape.holds, Shape.holdsFields, clar_auto, clar_logic, floatIte, ite_true, ite_false, reduceCtorEq, decide_true, Bool.and_true, Bool.true_and] at *
+        try simp -implicitDefEqProofs only [Shape.holds, Shape.holdsFields, clar_auto, clar_logic, floatIte, ite_true, ite_false, ctorEq, Nat.reduceEqDiff, decide_true, Bool.and_true, Bool.true_and] at *
         try clar_grind)))
       out := out ++ (← getUnsolvedGoals)
   unless out.isEmpty do throwError "not shown to have its declared type:\n{goalsToMessageData out.toList}"
@@ -705,13 +705,13 @@ elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,
   if (← instantiateMVars (← (← getMainGoal).getType)).consumeMData.getAppNumArgs > 1 then
     let g ← getMainGoal
     let all := us.push (← `(Lean.Parser.Tactic.simpLemma| $i:ident))
-    evalTactic (← `(tactic| simp only [$all,*] at *))
+    evalTactic (← `(tactic| simp -implicitDefEqProofs only [$all,*] at *))
     -- the last step can close the goal
-    evalTactic (← `(tactic| try simp only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, floatIte, false_and, ite_true, ite_false, reduceCtorEq, String.reduceEq,
+    evalTactic (← `(tactic| try simp -implicitDefEqProofs only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, floatIte, false_and, ite_true, ite_false, ctorEq, Nat.reduceEqDiff, String.reduceEq,
       Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq, $ls,*] at *))
     for left in ← getUnsolvedGoals do
       setGoals [left]
-      try evalTactic (← `(tactic| first | clar_close | (split <;> first | clar_close | (simp_all [clar, clar_state, clar_auto]; done) | (simp_all [clar, clar_state, clar_auto]; clar_close))))
+      try evalTactic (← `(tactic| first | clar_close | (split <;> first | clar_close | (simp_all -implicitDefEqProofs [-reduceCtorEq, ctorEq, clar, clar_state, clar_auto]; done) | (simp_all -implicitDefEqProofs [-reduceCtorEq, ctorEq, clar, clar_state, clar_auto]; clar_close))))
       catch _ => throwError "not shown: {iName}\n{left}"
     unless ← g.isAssigned do throwError "not shown: {iName}"
     setGoals []
@@ -745,17 +745,17 @@ elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,
         saved.restore; return false
       catch _ => saved.restore; return false
     let simps ← `(tactic| (
-      simp only [$us,*, clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, Option.all_some, Option.all_none, ite_true, ite_false, reduceCtorEq, String.reduceEq, Value.uint.injEq,
+      simp -implicitDefEqProofs only [$us,*, clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, Option.all_some, Option.all_none, ite_true, ite_false, ctorEq, Nat.reduceEqDiff, String.reduceEq, Value.uint.injEq,
         Value.int.injEq, Value.bool.injEq, Value.principal.injEq, $ls,*]
-      try simp only [$us,*] at *
+      try simp -implicitDefEqProofs only [$us,*] at *
       try assumption))
     let mut done := false
     if us.size > 1 then
       if ← run own.2 (← `(tactic| ($simps; try clar_close))) then g.assign (← instantiateMVars (mkMVar own.1)); done := true
-    unless done do if ← run all (← `(tactic| ((try simp only [$i:ident] at *); $simps; try clar_close))) then done := true
+    unless done do if ← run all (← `(tactic| ((try simp -implicitDefEqProofs only [$i:ident] at *); $simps; try clar_close))) then done := true
     unless done do
       let saved ← saveState
-      let left ← try Tactic.run all (evalTactic (← `(tactic| ((try simp only [$i:ident] at *); $simps)))) |>.run' {} {} catch _ => pure [all]
+      let left ← try Tactic.run all (evalTactic (← `(tactic| ((try simp -implicitDefEqProofs only [$i:ident] at *); $simps)))) |>.run' {} {} catch _ => pure [all]
       let said ← addMessageContext m!"not shown: {name}\n{goalsToMessageData left}"
       let said ← (all.withContext (addMessageContextFull said) : MetaM MessageData)
       saved.restore
@@ -769,7 +769,7 @@ macro "clar_derived" i:ident p:ident "[" ps:ident,* "]" : tactic => do
   `(tactic| (
     intro s typed balanced holds
     unfold $p
-    try simp only [$us,*] at holds
+    try simp -implicitDefEqProofs only [$us,*] at holds
     clar_grind))
 
 /-- For `Holds w I s`. -/
@@ -792,7 +792,7 @@ elab "clar_leaves" i:ident "[" ps:ident,* "]" : tactic => do
 /-- A test that compares two states passes if nothing has changed. -/
 macro "clar_same" p:ident "[" ps:ident,* "]" : tactic => do
   let us ← ps.getElems.mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
-  `(tactic| (simp only [$us,*] at *; unfold $p; first | clar_close | (simp only [clar_logic, clar_auto]; done) | (simp_all; done)))
+  `(tactic| (simp -implicitDefEqProofs only [$us,*] at *; unfold $p; first | clar_close | (simp -implicitDefEqProofs only [clar_logic, clar_auto]; done) | (simp_all -implicitDefEqProofs [-reduceCtorEq, ctorEq]; done)))
 
 /-- For each end of a test at which it fails: what is known on the way rules that out. Before a call to others, `Holds w I s`. -/
 macro "clar_test" i:ident "[" ps:ident,* "]" : tactic => do
@@ -801,8 +801,8 @@ macro "clar_test" i:ident "[" ps:ident,* "]" : tactic => do
     | clar_leaf $i [$ps,*]
     | exact ⟨by clar_types, rfl⟩
     | (exfalso
-       try simp only [$us,*] at *
-       try simp only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, false_and, ite_true, ite_false, reduceCtorEq, String.reduceEq,
+       try simp -implicitDefEqProofs only [$us,*] at *
+       try simp -implicitDefEqProofs only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, false_and, ite_true, ite_false, ctorEq, Nat.reduceEqDiff, String.reduceEq,
          Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq] at *
        try clar_close
        done))
@@ -845,7 +845,7 @@ macro "clar_about" i:ident "[" ps:ident,* "]" : tactic => do
   let us ← (ps.getElems.push i).mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
   `(tactic| (
     refine ⟨by decide +kernel, fun s t h hI => ?_⟩
-    simp only [$us,*] at hI ⊢
+    simp -implicitDefEqProofs only [$us,*] at hI ⊢
     simp (disch := decide +kernel) only [Same.varOf h, Same.hasMap h, Same.mapOf h, Same.hasNft h, Same.nftOf h, Same.ft h, Same.supply h, h.block.1, h.block.2.1, h.block.2.2.1, h.block.2.2.2.1, h.block.2.2.2.2]
     exact hI))
 

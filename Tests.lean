@@ -722,4 +722,27 @@ def passes (f : String) (x : Nat) (any : Option (String × Nat) := none) : Optio
 #guard passes "test-any" 0 = some true && passes "test-any" 0 (some ("set", 6)) = some false && passes "test-any" 0 (some ("set", 9)) = some true
 end
 
+/-! ## Proofs that must not run away
+
+The first two made the kernel count down from 100000000 until the memory was full, the third made `clar_run` try every operation there is. -/
+
+example (n : Nat) (s : State) : (if n * 100000000 / 100000000 + 1 = 0 then .stuck .depth else .ok .none s : Out Value).Sat fun _ _ => True := by
+  clar_run
+example (s : State) (a n k : Nat) (h : 0 < a - n * (a * 100000000 / k) / 100000000) :
+    0 < ((s.setVar (.standard 1) "n" (.uint (a - n * (a * 100000000 / k) / 100000000))).varOf (.standard 1) "n").nat := by
+  clar_auto [clar_state]
+  exact h
+/--
+error: the run can't go on at Op.gt with [v, Value.uint 0], since the type of a value there isn't known. What is known of it:
+  s.var addr!"S000000000000000000006EKBDDS" "n" = some v
+Say what it is, for instance with `h : s.var contract "name" = some (.uint n)`, and use that: `clar_run [h]`
+-/
+#guard_msgs in
+example (c : Ctx) (s : State) (v : Value) (_ : s.var (.standard 1) "n" = some v) : (evalOp c .gt [v, .uint 0] s).Sat fun _ _ => True := by
+  clar_run
+-- once the type is known, it goes on
+example (c : Ctx) (s : State) (n : Nat) : (evalOp c .gt [.uint n, .uint 0] s).Sat fun v _ => v = .bool (decide (0 < n)) := by
+  clar_run
+  rfl
+
 end Tests
