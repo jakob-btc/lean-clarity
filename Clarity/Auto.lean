@@ -1,4 +1,4 @@
-import Clarity.Parts
+import Clarity.Test
 import Clarity.Load
 
 /-!
@@ -8,9 +8,6 @@ The tactics for the proofs that `clarity prove --proof` writes. `clarity_formula
 `clar_keep` runs a function and leaves, for each way that it can end, what is to be shown of the storage. `clar_leaf` tries to show it.
 -/
 namespace Clarity
-
-/-- The run returns `true`. -/
-def Out.Yes (x : Out Value) : Prop := ∃ s, x = .ok (.bool true) s
 
 namespace Out
 theorem yes_ok (v s) : (Out.ok v s).Yes = (v = .bool true) := by simp [Yes]
@@ -196,7 +193,7 @@ simproc_decl readNft (State.nft _ _ _ _) := fun e => do
   let some (_, _, rhs) := (← inferType h).eq? | return .continue
   return .visit { expr := rhs, proof? := h }
 
-def floats : List Name := [``settle, ``Option.all, ``evalOp, ``evalPure, ``finish, ``closeCall, ``closeAsContract, ``Fit.close, ``Shape.holds, ``Shape.holdsFields, ``Value.items, ``Value.nat, ``Value.num, ``Value.flag,
+def floats : List Name := [``settle, ``Out.ended, ``Out.tried, ``Out.passed, ``Option.all, ``evalOp, ``evalPure, ``finish, ``closeCall, ``closeAsContract, ``Fit.close, ``Shape.holds, ``Shape.holdsFields, ``Value.items, ``Value.nat, ``Value.num, ``Value.flag,
   ``Value.who, ``Value.bytes, ``Value.text, ``Value.elems, ``Value.has, ``Value.fine, ``Value.inner, ``Value.part, ``Option.isSome, ``Option.getD]
 
 /-- An `if` in the elements of a list. -/
@@ -291,6 +288,7 @@ macro "clar_auto_formula" : tactic => `(tactic| simp +contextual -dsimp only [cl
 /-! ## Properties as formulas -/
 
 instance : Nonempty Principal := ⟨.standard 0⟩
+instance : Nonempty (Out Value) := ⟨.stuck .depth⟩
 theorem then_and (a b : Prop) : ((b → a) ∧ b) = (a ∧ b) := by simp only [eq_iff_iff]; exact ⟨fun h => ⟨h.1 h.2, h.2⟩, fun h => ⟨fun _ => h.1, h.2⟩⟩
 theorem and_then (a b : Prop) : (b ∧ (b → a)) = (b ∧ a) := by simp only [eq_iff_iff]; exact ⟨fun h => ⟨h.1, h.2 h.1⟩, fun h => ⟨h.1, fun _ => h.2⟩⟩
 attribute [clar_logic] decide_eq_true_eq decide_eq_false_iff_not Bool.and_eq_true Bool.or_eq_true Bool.not_eq_true' Nat.not_lt Nat.not_le
@@ -321,37 +319,41 @@ theorem Says.call {W : World} {p : Principal} {f : String} {fd : FnDef} {s : Sta
 
 open Lean Meta Elab Command in
 /-- `clarity_formula P := world "SP….name" "invariant-…"` defines `P s`, what the property says of the storage of `s`, and proves `P.says`: if
-that is so, the property holds in `s`. -/
+that is so, the property holds in `s`. For a private function `test-…`, it is `P sender caller s t`: the test passes if `any-call` turns `s` into `t`. -/
 elab "clarity_formula " x:ident " := " w:ident id:str f:str : command => liftTermElabM do
   let w ← realizeGlobalConstNoOverloadWithInfo w
   let p ← match Parse.contractId id.getString with | .ok p => pure p | .error e => throwErrorAt id e
   let some (c, fd) ← fnOf (mkConst w) p f.getString | throwErrorAt f "no such function"
-  unless fd.kind = .readOnly do throwErrorAt f "a property is a read-only function"
   let name := (← getCurrNamespace) ++ x.getId
   let state := mkConst ``State
-  let given (k : Array Lean.Expr → Term.TermElabM Unit) : Term.TermElabM Unit :=
-    withLocalDeclD `o (mkConst ``World) fun o => withLocalDeclD `s state fun s => do
-      withLocalDeclD `h (mkApp2 (mkConst ``World.Typed) (mkConst w) s) fun h => withLocalDeclD `d (mkConst ``Nat) fun d => k #[o, s, h, d]
-  given fun xs => do
-    let #[o, s, _, d] := xs | unreachable!
-    let says ← mkAppM ``Says #[← mkAppM ``HAppend.hAppend #[mkConst w, o], toExpr p, c, s, ← mkAppM ``HAdd.hAdd #[d, mkNatLit 12]]
+  let typed (s : Lean.Expr) := mkApp2 (mkConst ``World.Typed) (mkConst w) s
+  -- `vars` are what the formula is about, and `known` the rest
+  let define (vars known : Array Lean.Expr) (says : Lean.Expr) : Term.TermElabM Unit := do
     withLocalDeclD `Q (← mkArrow (mkSort .zero) (mkSort .zero)) fun q => do
       let goal ← mkFreshExprSyntheticOpaqueMVar (mkApp q says)
-      let [left] ← Tactic.run goal.mvarId! (do Tactic.evalTactic (← `(tactic| (unfold Says; clar_auto_formula; (try simp only [flipEq, then_and, and_then, Nat.zero_le, forall_and, imp_and, forall_const, clar_logic]))))) | throwErrorAt x "the property isn't followed"
+      let [left] ← Tactic.run goal.mvarId! (do Tactic.evalTactic (← `(tactic| (unfold $(mkIdent says.getAppFn.constName!); clar_auto_formula; (try simp only [flipEq, then_and, and_then, Nat.zero_le, forall_and, imp_and, forall_const, clar_logic]))))) | throwErrorAt x "the property isn't followed"
       let e := (← instantiateMVars (← left.getType)).consumeMData.appArg!
       let e := e.replace fun | .mdata _ e => some e | _ => none
-      if (← instantiateMVars e).hasAnyFVar fun v => v != s.fvarId! then throwErrorAt x "the property isn't followed to its end: {e}"
-      addAndCompile <| .defnDecl { name, levelParams := [], type := ← mkArrow state (mkSort .zero), value := ← mkLambdaFVars #[s] e, hints := .abbrev, safety := .safe }
+      if (← instantiateMVars e).hasAnyFVar fun v => !vars.any (·.fvarId! == v) then throwErrorAt x "the property isn't followed to its end: {e}"
+      addAndCompile <| .defnDecl { name, levelParams := [], type := ← mkForallFVars vars (mkSort .zero), value := ← mkLambdaFVars vars e, hints := .abbrev, safety := .safe }
       enableRealizationsForConst name
       withLocalDeclD `hq (mkApp q e) fun hq => do
         left.assign hq
         let pf ← mkLambdaFVars #[q, hq] (← instantiateMVars goal)
         let toSays ← withLocalDeclD `x (mkSort .zero) fun x => do mkLambdaFVars #[x] (← mkArrow e x)
         let same ← withLocalDeclD `h e fun h => mkLambdaFVars #[h] h
-        withLocalDeclD `holds (mkApp (mkConst name) s) fun holds => do
-          let value ← mkLambdaFVars (#[o, s, xs[2]!, d, holds]) (mkApp (mkAppN pf #[toSays, same]).headBeta holds)
-          let type ← mkForallFVars (#[o, s, xs[2]!, d, holds]) says
+        withLocalDeclD `holds (mkAppN (mkConst name) vars) fun holds => do
+          let value ← mkLambdaFVars (known ++ #[holds]) (mkApp (mkAppN pf #[toSays, same]).headBeta holds)
+          let type ← mkForallFVars (known ++ #[holds]) says
           addDecl <| .thmDecl { name := name ++ `says, levelParams := [], type, value }
+  withLocalDeclD `o (mkConst ``World) fun o => withLocalDeclD `d (mkConst ``Nat) fun d => withLocalDeclD `s state fun s => withLocalDeclD `h (typed s) fun h => do
+    let W ← mkAppM ``HAppend.hAppend #[mkConst w, o]
+    let depth ← mkAppM ``HAdd.hAdd #[d, mkNatLit 12]
+    if fd.kind = .readOnly then define #[s] #[o, s, h, d] (← mkAppM ``Says #[W, toExpr p, c, s, depth]) else
+    unless fd.kind = .priv do throwErrorAt f "a property is a read-only function, and a test is a private one"
+    withLocalDeclD `sender (mkConst ``Principal) fun sender => withLocalDeclD `caller (mkConst ``Principal) fun caller =>
+      withLocalDeclD `t state fun t => withLocalDeclD `h' (typed t) fun h' => do
+        define #[sender, caller, s, t] #[o, sender, caller, s, t, h, h', d] (← mkAppM ``Relates #[W, mkApp (mkConst ``World.ids) (mkConst w), toExpr p, c, sender, caller, s, t, depth])
 
 /-! ## Running a function -/
 
@@ -367,6 +369,7 @@ partial def next (e : Lean.Expr) : Lean.Expr :=
   | (``closeCall, #[_, _, x]) => next x
   | (``closeAsContract, #[_, _, _, x]) => next x
   | (``settle, #[_, x]) => next x
+  | (``Out.ended, #[x]) | (``Out.tried, #[x]) => next x
   | _ => e
 
 /-- Something of an unknown type that is looked at. -/
@@ -398,6 +401,20 @@ where within (a : Lean.Expr) : MetaM (Option Lean.Expr) := do
 structure Leaf where
   goal : MVarId
   known : Array Name
+
+/-- Is `e` run in a public function? An abort in a test itself has to be seen. -/
+partial def ends (e : Lean.Expr) : Bool :=
+  let e := e.consumeMData
+  match e.getAppFnArgs with
+  | (``Out.ended, _) => true
+  | (``Out.bind, #[_, _, x, _]) | (``closeCall, #[_, _, x]) | (``closeAsContract, #[_, _, _, x]) | (``settle, #[_, x]) | (``Out.tried, #[x]) => ends x
+  | _ => false
+
+/-- What calls to others keep, from `keep`. -/
+def kept? : MetaM (Option Lean.Expr) := do
+  let some d := (← getLCtx).findFromUserName? `keep | return none
+  let t := (← instantiateMVars d.type).consumeMData
+  return if t.isAppOfArity ``CallsKeep 3 then some t.appFn!.appArg! else none
 
 abbrev RunM := StateRefT (Nat × Array Leaf) TacticM
 
@@ -451,6 +468,11 @@ partial def go (g : MVarId) (known : Array Name) (fuel : Nat := 2000) : RunM Uni
       return
     let isLoop := e.isAppOf ``foldVals || e.isAppOf ``mapVals || e.isAppOf ``filterVals
     if isCall || isLoop then
+      -- a test keeps nothing itself, but calls to others do
+      let test := x.isAppOf ``Out.tried
+      if test && !ends x then throwError "a loop in the test itself"
+      let kept? ← if test then kept? else pure (some P)
+      let some P := kept? | throwError "what others keep isn't known"
       let kept ← mkFreshExprSyntheticOpaqueMVar (← mkAppOptM ``Out.Then #[none, P, e])
       let args := e.getAppArgs
       if isCall then
@@ -501,6 +523,8 @@ where
   enter (g : MVarId) (known : Array Name) (fuel : Nat) : RunM Unit := g.withContext do
     let t := (← instantiateMVars (← g.getType)).consumeMData
     let_expr Out.Then _ _ x := t | throwError "no call"
+    let test := x.consumeMData.isAppOf ``Out.tried
+    let x := if test then x.consumeMData.appArg! else x
     let_expr openCall W _ _ _ p f _ _ := x.consumeMData | throwError "no call: {x}"
     let p ← instantiateMVars (← whnfR p)
     let (some q, some n) := (principal? p, string? f) | throwError "no call to a known function: {p}"
@@ -508,7 +532,8 @@ where
     let some (c, fd) ← fnOf w q n | throwError "no function {n}"
     let found ← mkAppM ``Option.some #[c]
     let found ← mkExpectedTypeHint (← mkEqRefl found) (← mkEq (mkApp3 (mkConst ``World.find) w p f) found)
-    let gs ← on g (do evalTactic (← `(tactic| (refine openCall_then (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) ?_; simp only [$(mkIdent c.constName!):ident, forArgs, Shape.each]))))
+    let gs ← if test then on g (do evalTactic (← `(tactic| (refine openCall_tried (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) $(mkIdent `types) ?_; simp only [$(mkIdent c.constName!):ident, forArgs, Shape.each])))) else
+      on g (do evalTactic (← `(tactic| (refine openCall_then (fd := $(← Term.exprToSyntax c)) (find_append $(← Term.exprToSyntax found)) ?_; simp only [$(mkIdent c.constName!):ident, forArgs, Shape.each]))))
     let [g] := gs | throwError "enter"
     let mut g := g
     for x in fd.params do
@@ -528,7 +553,8 @@ elab "clar_keep_with" "[" known:ident,* "]" : tactic => do
   let known := known.getElems.map (·.getId)
   let g ← getMainGoal
   let t := (← instantiateMVars (← g.getType)).consumeMData
-  let isCall := t.isAppOfArity ``Out.Then 3 && t.appArg!.consumeMData.isAppOf ``openCall
+  let call (e : Lean.Expr) := e.consumeMData.isAppOf ``openCall
+  let isCall := t.isAppOfArity ``Out.Then 3 && (call t.appArg! || t.appArg!.consumeMData.isAppOf ``Out.tried && call t.appArg!.consumeMData.appArg!)
   let ((), (_, leaves)) ← (if isCall then Auto.go.enter g known 2000 else Auto.go g known 2000).run (0, #[])
   replaceMainGoal (leaves.map (·.goal)).toList
 
@@ -557,6 +583,10 @@ theorem mul_left {a b k : Nat} (h : a ≤ b) : a * k ≤ b * k := Nat.mul_le_mul
 scoped grind_pattern mul_left => a * k, b * k
 theorem mul_right {a b k : Nat} (h : a ≤ b) : k * a ≤ k * b := Nat.mul_le_mul_left k h
 scoped grind_pattern mul_right => k * a, k * b
+theorem lt_div {a k : Nat} (h : 0 < k) : a < k * (a / k) + k := Nat.lt_mul_div_succ a h
+scoped grind_pattern lt_div => a / k
+theorem div_le {a k : Nat} : k * (a / k) ≤ a := Nat.mul_div_le a k
+scoped grind_pattern div_le => a / k
 end Products
 open Lean Meta Elab Tactic in
 /-- What is known of all keys, for those at hand: each "for all" is also put down for the variables of its types. -/
@@ -758,6 +788,24 @@ elab "clar_leaves" i:ident "[" ps:ident,* "]" : tactic => do
       let pf ← instantiateMVars (mkMVar g)
       unless pf.hasExprMVar || pf.hasSorry do shown := shown.push (t, pf, (collectFVars {} pf).fvarIds)
   setGoals []
+
+/-- A test that compares two states passes if nothing has changed. -/
+macro "clar_same" p:ident "[" ps:ident,* "]" : tactic => do
+  let us ← ps.getElems.mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
+  `(tactic| (simp only [$us,*] at *; unfold $p; first | clar_close | (simp only [clar_logic, clar_auto]; done) | (simp_all; done)))
+
+/-- For each end of a test at which it fails: what is known on the way rules that out. Before a call to others, `Holds w I s`. -/
+macro "clar_test" i:ident "[" ps:ident,* "]" : tactic => do
+  let us ← (ps.getElems.push i).mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
+  `(tactic| first
+    | clar_leaf $i [$ps,*]
+    | exact ⟨by clar_types, rfl⟩
+    | (exfalso
+       try simp only [$us,*] at *
+       try simp only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, false_and, ite_true, ite_false, reduceCtorEq, String.reduceEq,
+         Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq] at *
+       try clar_close
+       done))
 
 /-! ## The other steps -/
 
