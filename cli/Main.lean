@@ -35,7 +35,7 @@ structure Options where
   proof : Option String := none
 
 /-- The same as in `lakefile.toml`. -/
-def version := "0.5.0"
+def version := "0.6.0"
 
 def usage := "usage: clarity check [--deployer SP…] [--clarity 1-7] [--json] <Clarinet.toml | contract.clar …>
        clarity explore [--deployer SP…] [--clarity 1-7] [--json] [--function name] <Clarinet.toml | contract.clar …>
