@@ -314,26 +314,31 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
   -- otherwise there would be no state to say something about, and every theorem would hold
   unless World.deployAll again 14 again (start again) matches .ok .. do return .error "the model can't deploy the project by itself"
   let given (q : Prove.Property) : Bool := world.any fun c => c.id = q.self && (lookup c.fns q.called).isSome
-  let qs := (Prove.properties again).filter fun q => !q.isTest && (!given q || proved.any fun r => r.self = q.self && r.called = q.called)
+  let qs := (Prove.properties again).filter fun q => (!q.isTest && !given q) || proved.any fun r => r.self = q.self && r.called = q.called
   let file := s!"{dir}/Proof.lean"
   let start ← IO.monoMsNow
   let mut left := qs
   -- each may rely on the others, so what Lean finds fault with is left out, and the rest is tried again
   while !left.isEmpty do
-    let (ps, ds) := Write.theorems again left
+    let (ps, ds, ts) := Write.theorems again left
+    let all := ps ++ ds ++ ts
     let proof := Write.written again files left
     IO.FS.writeFile file proof
-    let lean ← try IO.Process.spawn { cmd := "lean", args := #[file], stdin := .null, stdout := .piped, stderr := .inherit } catch _ => return .error "there is no `lean` to run; use `lake exe`"
+    -- with a limit in megabytes, one proof that takes too much fails alone
+    let lean ← try IO.Process.spawn { cmd := "lean", args := #["-M", "6000", file], stdin := .null, stdout := .piped, stderr := .inherit } catch _ => return .error "there is no `lean` to run; use `lake exe`"
     let output ← IO.asTask lean.stdout.readToEnd
     let mut code ← lean.tryWait
     while code.isNone && (← IO.monoMsNow) < start + 600000 do IO.sleep 20; code ← lean.tryWait
     if code.isNone then lean.kill; discard lean.wait; return .error "it took more than ten minutes"
     let output ← IO.ofExcept output.get
     IO.FS.writeFile s!"{dir}/lean.txt" output
-    if code = some 0 then return .ok ((ps ++ ds).filter (Write.accepts output ·.2) |>.map (·.1))
+    if code = some 0 then return .ok (all.filter (Write.accepts output ·.2) |>.map (·.1))
     let bad := Write.faults proof output
-    if bad.isEmpty then return .error s!"see {dir}/lean.txt"
-    left := (ps ++ ds).filter (!bad.contains ·.2) |>.map (·.1)
+    -- if it can't be told which property is at fault, the tests may still pass without any
+    if bad.isEmpty then
+      if ts.isEmpty || ts.length = all.length then return .error s!"see {dir}/lean.txt"
+      left := ts.map (·.1)
+    else left := all.filter (!bad.contains ·.2) |>.map (·.1)
   return .ok []
 
 def isCalled (q : Prove.Property) (f : String) : Bool := f = q.called || f = q.name || f = s!"{q.self.text}.{q.called}"
@@ -372,7 +377,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let text (v : Value) : String := Show.value names v
   let wrong := told.filter fun (q, a) => (a matches .proved | .unless _) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
-  let asked := proved.filter fun q => !q.isTest && q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
+  let asked := proved.filter fun q => q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
   let checked : Option Confirmed ← match o.proof with
     | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs, _) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none

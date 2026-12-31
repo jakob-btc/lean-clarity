@@ -8,7 +8,7 @@ import Clarity.Auto
 only writes down which functions there are and what they write. `accepts` reads Lean's answer.
 -/
 namespace Clarity.Write
-open Clarity.Prove
+open Clarity.Prove Clarity.Explore
 
 def text (s : String) : String := reprStr s
 def name : Principal → String
@@ -89,10 +89,11 @@ def derived (w : World) (qs : List Property) : List Property := Id.run do
   return out
 
 /-- The names of the theorems, each with its property. Those that follow from the others come last. -/
-def theorems (w : World) (all : List Property) : List (Property × String) × List (Property × String) :=
+def theorems (w : World) (all : List Property) : List (Property × String) × List (Property × String) × List (Property × String) :=
+  let (tests, all) := all.partition (·.isTest)
   let follow := derived w all
   let number (letter : String) (l : List Property) := (l.zipIdx 1).map fun (q, i) => (q, s!"{letter}{i}")
-  (number "P" (all.filter fun q => !follow.any (·.name = q.name)), number "D" follow)
+  (number "P" (all.filter fun q => !follow.any (·.name = q.name)), number "D" follow, number "T" tests)
 
 /-- Does Lean's output say that this theorem holds, from no more than Lean's own three axioms? A gap in a proof would show up as `sorryAx`. -/
 def accepts (output thm : String) : Bool :=
@@ -117,30 +118,83 @@ def faults (proof output : String) : List String := Id.run do
       let some at_ := before.find? fun l => l.startsWith "theorem " || l.startsWith "clarity_formula " | continue
       let name := ((at_.splitOn " ").getD 1 "")
       out := out ++ [(name.splitOn ".").headD ""]
-  return (out.filter fun t => (t.startsWith "P" || t.startsWith "D") && (t.drop 1).toString.toNat?.isSome).eraseDups
+  return ((out.map fun t => (t.splitOn ".").headD "").filter fun t => (t.startsWith "P" || t.startsWith "D" || t.startsWith "T") && (t.drop 1).toString.toNat?.isSome).eraseDups
 
 /-- Tells a file that may be replaced from one that somebody else wrote. -/
 def mark : String := "Written by `clarity prove --proof`"
 
+/-- The proof that the test `t` passes, in every state in which the properties `ps` hold, and its last theorem. -/
+def test (w : World) (inside : Bool) (ps : List String) (q : Property) (t : String) : List String × List String := Id.run do
+  let me := name q.self
+  let types := reprStr q.fn.types
+  let given := s!"\{o : World} (others : ∀ c ∈ o, c.id ∉ world.ids) \{s : State} (h : Reached world o s) (D : Nat) \{sender caller : Principal}\n    (outsiders : sender ∉ world.ids ∧ caller ∉ world.ids) \{args : List Value} (types : takes {types} args = true)"
+  let start := "openCall (world ++ o) (within (world ++ o) world.ids (callN (world ++ o) D) 12) true"
+  let acts := "simp only [inside, List.mem_cons, List.not_mem_nil, or_false, not_or, not_false_eq_true] at acts"
+  if asks q.fn.body = 0 then return (["",
+    s!"theorem {t}.run (o : World) (D : Nat) (keep : CallsKeep (· ∉ inside) (Holds world I) (callN (world ++ o) D)) (sender caller : Principal) (args : List Value) (s : State)",
+    s!"    (who : sender ∉ inside) (outsiders : sender ∉ world.ids ∧ caller ∉ world.ids) (balanced : Balanced s) (hs : Holds world I s) (types : takes {types} args = true) :",
+    s!"    ((openCall (world ++ o) (testing (world ++ o) world.ids (within (world ++ o) world.ids (callN (world ++ o) D) 12) noCall (D + 12)) false ⟨sender, caller, {me}⟩ ({me}) {text q.called} args s).tried).Then fun _ => False := by",
+    s!"  have typed := hs.typed; have holds := hs.holds; have acts := who; {acts}", "  clar_keep", s!"  all_goals clar_test I {list ps}"], ["",
+    s!"theorem {t}.holds {given} :", s!"    (runTest (world ++ o) world.ids D noCall sender caller ({me}) {text q.called} args s).Passes :=",
+    s!"  have ⟨now, balanced⟩ := always others h",
+    s!"  runTest_passes (n := 12) (m := 12) ({t}.run o D (keeps o D) sender caller args s (outside _ outsiders.1) outsiders balanced now types)"])
+  let bodies := (reached w everyCall [(q.self, q.called)] []).filterMap fun (p, f) => (w.find p f).map fun fd => (p, fd)
+  let cells := (bodies.flatMap fun (p, fd) => touches p fd.body).eraseDups
+  let pubs : List Fn := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub then some (c.id, n) else none
+  let silent := (pubs.map fun f => (f, loopCells w f.1 f.2)).filter fun (f, cs) => cells.all (!cs.contains ·) && changesOnly w f.1 f.2 cs
+  let loud := pubs.filter fun f => !silent.any (·.1 = f)
+  -- what runs in a contract that isn't here may call again, and then `t` has to be kept from one call to the next
+  let far := loud.any fun f => (reached w everyCall [f] []).any fun (p, g) => (w.find p g).any fun fd => callsTrait fd.body || (fd.body.calls w p).any fun (r, h) => (w.find r h).isNone
+  let still := quiet w cells !inside
+  let loud := if far then pubs.filter (!still.contains ·) else loud
+  let mut out := ["", s!"def {t}.cells : List Cell := {list (cells.map cell)}", s!"def {t}.loud : List Fn := {list (loud.map fn)}",
+    if far then s!"def {t}.quiet : List Fn := {list (still.map fn)}" else s!"def {t}.silent : List (Fn × List Cell) := {list (silent.map fun (f, cs) => s!"({fn f}, {list (cs.map cell)})")}",
+    s!"theorem {t}.about (sender caller : Principal) (s : State) : About world {t}.cells ({t} sender caller s) := by clar_about {t} []",
+    s!"theorem {t}.start : ∀ sender caller s, world.Typed s → I s → {t} sender caller s s := by", s!"  intro sender caller s typed holds; clar_same {t} {list ("I" :: ps)}"]
+  for (f, i) in loud.zip (List.range loud.length) do
+    out := out ++ if far then
+      [s!"theorem {t}.step{i + 1} (sender caller : Principal) (s₀ : State) (o : World) (D : Nat) (keep : CallsKeep (· ∉ inside) (Holds world ({t} sender caller s₀)) (callN (world ++ o) D)) (ctx : Ctx) (args : List Value) (s : State)",
+        s!"    (who : ctx.sender ∉ inside) (hs : Holds world ({t} sender caller s₀) s) : ({start} ctx ({name f.1}) {text f.2} args s).Then (Holds world ({t} sender caller s₀)) := by",
+        s!"  have typed := hs.typed; have holds := hs.holds; have acts := who; {acts}", "  clar_keep", s!"  clar_leaves {t} []"]
+    else
+      [s!"theorem {t}.step{i + 1} (o : World) (D : Nat) (sender caller : Principal) (args : List Value) (s : State) (who : sender ∉ inside) (outsiders : sender ∉ world.ids ∧ caller ∉ world.ids) (balanced : Balanced s)",
+        s!"    (now : Holds world I s) (hs : Holds world ({t} sender caller s) s) : ({start} ⟨sender, caller, caller⟩ ({name f.1}) {text f.2} args s).Then (Holds world ({t} sender caller s)) := by",
+        s!"  have typed := hs.typed; have holds := hs.holds; have known := now.holds; have acts := who; {acts}; try simp only {list ("I" :: ps)} at known", "  clar_keep", s!"  clar_leaves {t} []"]
+  let each (given : String) := if loud.isEmpty then ["    cases hf"] else
+    [s!"    simp only [{t}.loud, List.mem_cons, List.not_mem_nil, or_false] at hf", s!"    rcases hf with {" | ".intercalate (loud.map fun _ => "rfl")}"] ++ (List.range loud.length).map fun i => s!"    · exact {t}.step{i + 1} {given}"
+  let mut last := ["", s!"theorem {t}.holds {given}", s!"    \{p : Principal} (ours : p ∈ world.ids) (f : String) (given : List Value) :",
+    s!"    (runTest (world ++ o) world.ids D (anyCall (world ++ o) D p f given) sender caller ({me}) {text q.called} args s).Passes := by",
+    "  have ⟨now, balanced⟩ := always others h; have who := outside _ outsiders.1",
+    s!"  have start : Holds world ({t} sender caller s) s := ⟨now.typed, {t}.start sender caller s now.typed now.holds⟩"]
+  last := last ++ if far then
+      [s!"  have steps : Steps world 12 (· ∉ inside) ({t} sender caller s) {t}.quiet := by", s!"    refine .of {t}.loud (by decide +kernel) fun o D keep f hf ctx args s' who hs => ?_"] ++ each "sender caller s o D keep ctx args s' who hs" ++
+      [s!"  have after := callN_always ({t}.about sender caller s) outside inner (by decide +kernel) steps o D true ⟨sender, caller, caller⟩ p f given s (.inl rfl) who start"]
+    else
+      [s!"  have after := callN_once ({t}.about sender caller s) {t}.silent {t}.loud (by decide +kernel) (by decide +kernel) (ctx := ⟨sender, caller, caller⟩) (depth := 12) (o := o) (D := D) (fun f hf args => by"] ++ each "o D sender caller args s who outsiders balanced now start" ++
+      ["    ) start ours f given ((keeps o D ⟨sender, caller, caller⟩ p f given s who now).imp fun _ h => h.typed)"]
+  return (out, last ++ [s!"  exact Relates.passes (find_append rfl) (fun t ht => {t}.says o sender caller s t now.typed ht.typed D ht.holds) start after types"])
+
 /-- The proof for these properties, which are taken together: each may rely on the others. -/
 def written (w : World) (files : List File) (all : List Property) : String := Id.run do
-  let (qs, follow) := theorems w all
+  let (qs, follow, tests) := theorems w all
   let (ps, ds) := (qs.map (·.2), follow.map (·.2))
   let (qs, follow) := (qs.map (·.1), follow.map (·.1))
   let cells := (qs.flatMap fun q => ((about w q).map (·.cells)).getD []).eraseDups
   -- it only matters who acts if a formula says something of these contracts' own balances, so mostly there is no need
   let inside := if cells.any fun | .ft .. | .nft .. => true | _ => false then inside w else []
   let act := if inside.isEmpty then "true" else "false"
+  let anys := tests.filter fun (q, _) => 0 < asks q.fn.body
   let still := quiet w cells inside.isEmpty
   let loud : List Fn := w.flatMap fun c => c.fns.filterMap fun (n, f) => if f.kind = .pub && !still.contains (c.id, n) then some (c.id, n) else none
   let cs := (List.range files.length).map (s!"C{· + 1}")
   let ps' := list ps
   let mut out := ["import Clarity.Auto", "",
     "/-!", s!"{mark}. For each property, the last theorems say: in every state that the chain can get to, from the deployment",
-    "of the contracts in `world` on, in this order and with nothing in between, and whatever the other contracts `o` are, a call of the property returns `true`, for all arguments of its types.", "-/", "open Clarity", "set_option maxHeartbeats 4000000", "set_option maxRecDepth 100000", "set_option linter.unusedSimpArgs false", "set_option linter.unusedSectionVars false", ""]
+    "of the contracts in `world` on, in this order and with nothing in between, and whatever the other contracts `o` are, a call of the property returns `true`, for all arguments of its types.",
+    "A test passes, as `Clarity/Test.lean` defines it, also with any call of these contracts as `any-call`.", "-/", "open Clarity", "set_option maxHeartbeats 1000000", "set_option maxRecDepth 100000", "set_option linter.unusedSimpArgs false", "set_option linter.unusedSectionVars false", ""]
   for (f, c) in files.zip cs do out := out ++ [s!"clarity_contract {c} from {text f.path} at {text f.id.text} version {f.version}"]
   out := out ++ [s!"clarity_world world := {list cs}", ""]
-  for (q, p) in qs.zip ps ++ follow.zip ds do out := out ++ [s!"clarity_formula {p} := world {text q.self.text} {text q.called}"]
+  for (q, p) in qs.zip ps ++ follow.zip ds ++ anys do out := out ++ [s!"clarity_formula {p} := world {text q.self.text} {text q.called}"]
   out := out ++ ["-- otherwise Lean counts a number like 10000000000000000 down, one by one", "section", "set_option allowUnsafeReducibility true",
     "attribute [local irreducible] Nat.decLe Nat.ble Nat.decEq Nat.beq Nat.decLt", ""]
   out := out ++ [s!"def I (s : State) : Prop := {if qs.isEmpty then "s = s" else " ∧ ".intercalate (ps.map (s!"{·} s"))}", "",
@@ -165,9 +219,17 @@ def written (w : World) (files : List File) (all : List Property) : String := Id
   unless loud.isEmpty do
     out := out ++ [s!"  rcases hf with {" | ".intercalate (loud.map fun _ => "rfl")}"] ++
       (List.range loud.length).map fun i => s!"  · exact step{i + 1} o D keep ctx args s who hs"
-  out := out ++ ["", "/-- The properties hold in every state that the chain can get to, whatever the other contracts `o` are. -/",
+  out := out ++ ["", "theorem outside (p : Principal) (h : p ∉ world.ids) : p ∉ inside := fun h' => h (List.all_eq_true.1 (by decide +kernel : inside.all (fun p => decide (p ∈ world.ids)) = true) _ h' |> of_decide_eq_true)",
+    s!"theorem inner : {act} = true → ∀ p : Principal, p ∉ inside := {if inside.isEmpty then "fun _ _ h => by cases h" else "fun h => by cases h"}",
+    "theorem still : allQuiet world cells " ++ act ++ " quiet = true := by decide +kernel", "",
+    "/-- The properties hold in every state that the chain can get to, whatever the other contracts `o` are. -/",
     "theorem always {o : World} (others : ∀ c ∈ o, c.id ∉ world.ids) {s : State} (h : Reached world o s) : Holds world I s ∧ Balanced s :=",
-    s!"  Reached.always about (fun _ h h' => h (List.all_eq_true.1 (by decide +kernel : inside.all (fun p => decide (p ∈ world.ids)) = true) _ h' |> of_decide_eq_true)) {if inside.isEmpty then "(fun _ _ h => by cases h)" else "(fun h => by cases h)"} (by decide +kernel : allQuiet world cells {act} quiet = true) steps later (by decide +kernel) others (deployed o) h"]
+    "  Reached.always about outside inner still steps later (by decide +kernel) others (deployed o) h"]
+  unless tests.isEmpty do
+    out := out ++ ["theorem keeps (o : World) (D : Nat) : CallsKeep (· ∉ inside) (Holds world I) (callN (world ++ o) D) :=",
+      "  fun ctx p f args s who hs => callN_always about outside inner still steps o D true ctx p f args s (.inl rfl) who hs"]
+  let shown := tests.map fun (q, t) => test w (!inside.isEmpty) ps q t
+  out := out ++ shown.flatMap (·.1)
   out := out ++ ["end"]
   for d in ds do out := out ++ ["", s!"theorem {d}.follows : ∀ s, world.Typed s → Balanced s → I s → {d} s := by clar_derived I {d} {ps'}"]
   for (q, p) in qs.zip ps ++ follow.zip ds do
@@ -177,7 +239,7 @@ def written (w : World) (files : List File) (all : List Property) : String := Id
       if ds.contains p then s!"  have ⟨this, balanced⟩ := always others h; have h{p} := {p}.follows s this.typed balanced this.holds"
       else s!"  have := (always others h).1; have {if ps.length = 1 then "hP1" else s!"⟨{", ".intercalate (ps.map ("h" ++ ·))}⟩"} := this.holds",
       s!"  exact ({p}.says _ _ this.typed d h{p}).call (find_append rfl) rfl ctx count.symm types"]
-  out := out ++ [""] ++ (ps ++ ds).map (s!"#print axioms {·}.holds")
+  out := out ++ shown.flatMap (·.2) ++ [""] ++ (ps ++ ds ++ tests.map (·.2)).map (s!"#print axioms {·}.holds")
   return "\n".intercalate out ++ "\n"
 
 end Clarity.Write

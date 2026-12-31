@@ -11,8 +11,8 @@ scripts/lean.sh bash -c 'lake build --quiet clarity || exit 1; at=$1
   jobs=()
   for d in prove prove/limits prove/calls prove/calls/alone prove/calls/odd prove/calls/large prove/calls/deep prove/helped prove/sums prove/holes prove/holes/lacking prove/holes/early prove/holes/gate prove/holes/back; do
     out=$at/$(basename $d); mkdir -p $out
-    # Lean gives up on `alone`, but only after five minutes
-    proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof=()
+    # the invariant of `alone` costs Lean two minutes, for nothing
+    proof=(--proof $out/lean); [ $d != prove/calls/alone ] || proof+=(--function test-true-key-from-holder --function test-true-hand-nothing --function test-true-quotient)
     clarity "${proof[@]}" harness/$d/Clarinet.toml > $out/answers.json & jobs+=($!)
     clarity --runs 5000 harness/$d/Clarinet.toml > $out/all.json & jobs+=($!)
   done
@@ -45,8 +45,8 @@ for name, least in (("answers", {"proved": 56, "broken": 82}), ("all", {})):
     wrong = [p for p, a in said.items() if (a, p.split("-")[1]) in (("proved", "false"), ("broken", "true"), ("proved-unless", "false"), ("proved-unless", "unclear")) or (p.split("-")[1] == "unless" and a != "proved-unless")]
     if name == "answers":
         lean = [a for a in answers if a.get("lean")]
-        print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' and a['property'].startswith('invariant-') for a in answers)}")
-        if len(lean) < 24 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
+        print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' for a in answers)}")
+        if len(lean) < 42 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "proved-unless", "broken", "unknown")}
     print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['proved-unless']} unless a number is too large, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")

@@ -241,7 +241,11 @@ whose files are replaced.
 
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
-confirmation. Properties that start with `test-`, and those about sums, aren't written for Lean yet.
+confirmation, and so can one that takes more than 6 GB of memory. Properties about sums aren't written for Lean yet.
+
+For a [property about calls](#properties-about-calls), the theorem says that the test passes in each of these states: it returns no error, and its
+own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any call of the project's contracts in its place.
+[`Clarity/Test.lean`](../Clarity/Test.lean) defines what running a test means.
 
 With `--json`, each proved property has `"lean": true` if Lean confirmed it, and `false` if not, or if you didn't ask.
 

@@ -693,4 +693,33 @@ example : Keeps Notice "confirm-fee" [] := by runs; clar_leaves Notice [asked, d
 example : Keeps NeverChanges "request-fee" [.uint 1] := by runs; clar_leaves NeverChanges [fee]
 end
 
+/-! ## What it means that a test passes -/
+
+section
+def shop : String := "(define-data-var n uint u5) (define-private (any-call) true)
+  (define-public (set (x uint)) (begin (asserts! (< x u9) (err u1)) (ok (var-set n x)))) (define-public (sub (x uint)) (ok (var-set n (- (var-get n) x))))
+  (define-private (test-set (x uint)) (begin (asserts! (is-ok (set x)) (ok false)) (ok (asserts! (is-eq (var-get n) x) (err u2)))))
+  (define-private (test-stays (x uint)) (begin (asserts! (is-ok (set x)) (ok false)) (ok (asserts! (is-eq (var-get n) u5) (err u2)))))
+  (define-private (test-sub (x uint)) (begin (unwrap! (sub x) (err u3)) (ok true)))
+  (define-private (test-own (x uint)) (ok (< (- u5 x) u9)))
+  (define-private (test-any (x uint)) (let ((before (var-get n))) (any-call) (ok (asserts! (is-eq before (var-get n)) (err u2)))))"
+def shopAt : Principal := .contract 5 "shop"
+/-- Does the test pass once the contract is deployed? `none` if the model has no answer. -/
+def passes (f : String) (x : Nat) (any : Option (String × Nat) := none) : Option Bool := do
+  let w := [← (Parse.contract shopAt 4 shop).toOption]
+  let .ok _ s := World.deployAll w 9 w Prove.first | none
+  let any := match any with | some (g, y) => anyCall w 9 shopAt g [.uint y] | none => noCall
+  match (runTest w (World.ids w) 9 any (.standard 1) (.standard 1) shopAt f [.uint x] s).tried with
+  | .stuck (.illTyped "passed") | .stuck (.illTyped "the call aborts, which ends the test") => some true
+  | .stuck _ => none
+  | _ => some false
+#guard passes "test-set" 7 = some true
+#guard passes "test-set" 9 = some true
+#guard passes "test-stays" 5 = some true && passes "test-stays" 6 = some false
+-- an abort in a public function ends the test, and one in its own code is a failure
+#guard passes "test-sub" 6 = some true && passes "test-own" 6 = some false
+-- `any-call` does what the call does, or nothing if that returns an error
+#guard passes "test-any" 0 = some true && passes "test-any" 0 (some ("set", 6)) = some false && passes "test-any" 0 (some ("set", 9)) = some true
+end
+
 end Tests
