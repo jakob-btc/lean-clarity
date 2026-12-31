@@ -16,7 +16,7 @@ a function has to restore `I` first. The proof of a function can then take it th
 has recorded. Others can only raise that balance: STX leaves an account only when it is `tx-sender`. Stacking is what this leaves out, see `ReachedStx`.
 
 `Reached` starts with nothing stored for any contract of `w`. If some of them were on the chain before the others, `Joins` is the deployment of the
-new ones, `After` is what comes after it, and `Joins.always` does what `ReachedStx.always` does.
+new ones, `After` is what comes after it, and `Joins.always` does what `ReachedStx.always` does. `After.rule` compares a state with any later one.
 -/
 namespace Clarity
 
@@ -902,6 +902,14 @@ theorem After.always {w : World} {cells : List Cell} {held : List Principal} {I 
     have a := deploy_always hI hn hw ha hq step o d h1 h2 ih.1
     have b := ih.2.deploy (w := w ++ o) (d := d) (c := c)
     rw [h3] at a b; exact ⟨a, b⟩
+
+/-- **What holds between any state and any later one**, such as that something never goes back. `R s t` holds at first, every call keeps it, and so does
+time passing. How the contracts got to `s` doesn't matter. -/
+theorem After.rule {w : World} {cells : List Cell} {R : State → State → Prop} {depth : Nat} {quiet : List Fn} (about : ∀ s, About w cells (R s))
+    (steps : ∀ s, Steps w depth (fun _ => True) (R s) quiet) (later : ∀ s t u, w.Typed t → Later t u → R s t → R s u) (start : ∀ s, w.Typed s → R s s)
+    (hq : allQuiet w cells true quiet = true) {o : World} {s t : State} (typed : w.Typed s) (hb : Balanced s) (h : After [] w o s t) : R s t :=
+  (After.always (about s).toStx (fun _ _ => List.not_mem_nil) (fun _ _ => trivial) (fun _ _ => trivial) hq (steps s) (fun t u ht l _ => later s t u ht l)
+    ⟨typed, start s typed⟩ hb h).1.holds
 
 /-- **What holds in every state that the chain can get to**, if the contracts `new` of `w` were deployed when the others were already there.
 `h0` is about the deployment of `new` alone. -/
