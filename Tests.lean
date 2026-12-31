@@ -725,7 +725,7 @@ end
 
 /-! ## Proofs that must not run away
 
-The first two made the kernel count down from 100000000 until the memory was full, the third made `clar_run` try every operation there is. -/
+The first three made the kernel count down from 100000000 until the memory was full, the fourth made `clar_run` try every operation there is. -/
 
 example (n : Nat) (s : State) : (if n * 100000000 / 100000000 + 1 = 0 then .stuck .depth else .ok .none s : Out Value).Sat fun _ _ => True := by
   clar_run
@@ -733,6 +733,11 @@ example (s : State) (a n k : Nat) (h : 0 < a - n * (a * 100000000 / k) / 1000000
     0 < ((s.setVar (.standard 1) "n" (.uint (a - n * (a * 100000000 / k) / 100000000))).varOf (.standard 1) "n").nat := by
   clar_auto [clar_state]
   exact h
+-- the kernel compared the balances before and after a transfer, to see that a variable written earlier is still the same
+example (s : State) (typed : Examples.Settings.world.Typed s) (p q : Principal) (a n k : Nat) : Examples.Settings.world.Typed
+    (((s.setVar Examples.Settings.settings "changes" (.uint 5)).setFt p "t" p (s.ft p "t" p - n * (a * 100000000 / k) / 100000000)).setFt
+      p "t" q (s.ft p "t" q + n * (a * 100000000 / k) / 100000000)) := by
+  clar_types
 /--
 error: the run can't go on at Op.gt with [v, Value.uint 0], since the type of a value there isn't known. What is known of it:
   s.var addr!"S000000000000000000006EKBDDS" "n" = some v
