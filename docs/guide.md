@@ -520,7 +520,8 @@ whose files are replaced.
 
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
-confirmation, and so can one that takes more than 6 GB of memory. Properties about sums aren't written for Lean yet.
+confirmation, and so can one that takes more than 6 GB of memory. If [the model has no answer](model.md#known-differences-from-the-vm) for some
+way through a function, Lean confirms none. Properties about sums aren't written for Lean yet.
 
 For a [property about calls](#properties-about-calls), the theorem says that the test passes in each of these states: it returns no error, and its
 own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any one call of the
@@ -532,7 +533,7 @@ With `--json`, each proved property has `"lean": true` if Lean confirmed it, and
 ### In CI
 
 `clarity prove` exits with 0 if nothing is broken, also when it doesn't know. It exits with 1 if a property is broken, a contract can't be
-used or can never be deployed, or Lean can't be asked with `--proof`, and with 2 if there is nothing to ask or an option is wrong. Functions
+used or can never be deployed, or `--proof` ends with "Lean confirms none of them", and with 2 if there is nothing to ask or an option is wrong. Functions
 that look like properties and aren't, such as a public `test-` function, are named and not looked at.
 
 Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It
