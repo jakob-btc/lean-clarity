@@ -17,6 +17,7 @@
   ["owned", "Examples/owned.clar", 4],
   ["split", "Examples/split.clar", 4],
   ["market", "Examples/market.clar", 4],
+  ["mint", "Examples/mint.clar", 4],
   ["chain", "harness/chain.clar", 4],
   ["chain-v2", "harness/chain-v2.clar", 2],
   ["chain-v1", "harness/chain-v1.clar", 1],

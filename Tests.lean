@@ -1,6 +1,7 @@
 import Clarity
 import Clarity.Allowances
 import Examples.Settings
+import Examples.Mint
 import Show
 
 /-!
@@ -744,5 +745,26 @@ example (c : Ctx) (s : State) (v : Value) (_ : s.var (.standard 1) "n" = some v)
 example (c : Ctx) (s : State) (n : Nat) : (evalOp c .gt [.uint n, .uint 0] s).Sat fun v _ => v = .bool (decide (0 < n)) := by
   clar_run
   rfl
+
+/-! ## Transactions in which some take no part
+
+`only_listed` assumes that nobody on the list takes part. Here a listed contract does, and lets anyone create coins through it. -/
+
+section
+open Examples.Mint
+def relay : Except String Contract := Parse.contract (.contract 7 "relay") 4
+  "(define-public (f) (contract-call? 'SP000000000000000000002Q6VF78.gold mint u5 tx-sender))"
+/-- The supply after account 9, which isn't on the list, calls the relay. -/
+def relayed (listed : Bool) : Option Nat := do
+  let r ← relay.toOption
+  let s := Parse.emptyState.setVar gold "owner" (.principal (.standard 1)) |>.setMap gold "minters" (.principal r.id) (some (.bool listed))
+  return ((transact (world ++ [r]) 20 (.standard 9) r.id "f" [] s).result s).2.supply gold "gold"
+#guard relayed true = some 5 && relayed false = some 0
+
+-- the declared types are enough to run a function, and it can end in each of these ways
+example (d : Nat) (ctx : Ctx) (n : Nat) (to : Principal) (s : State) (_ : world.Typed s) :
+    (callN world (d + 5) true ctx gold "mint" [.uint n, .principal to] s).Sat fun v _ => v ∈ [.ok (.bool true), .err (.uint 1), .err (.uint 401)] := by
+  clar_run_typed <;> simp
+end
 
 end Tests
