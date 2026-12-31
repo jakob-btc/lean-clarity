@@ -107,8 +107,8 @@ two projects: one is too large, and the other can't be deployed in the model wit
 ## What `clarity prove` takes for granted
 
 If Lean confirms an answer, only the first point is left, and what the theorem itself says. It covers calls from any sender except the
-project's own contracts, which can't send transactions. It says nothing of calls and blocks between the deployments of the project's
-contracts, or of another order. For these, there is only what `clarity prove` says.
+project's own contracts, which can't send transactions, and contracts outside the project that are deployed after it. It says nothing of
+calls and blocks between the deployments of the project's contracts, or of another order. For these, there is only what `clarity prove` says.
 
 - What the model does is what the VM does, apart from the differences below.
 - `Clarity.Explore` lists every way in which a function can end, and `Clarity.Prove` refutes only what can't be. Neither is proven. Both are

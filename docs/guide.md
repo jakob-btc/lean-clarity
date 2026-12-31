@@ -412,6 +412,32 @@ For a property that depends on what STX your contracts hold, use `ReachedStx.alw
 account only when it is `tx-sender`. [`Examples/Vault.lean`](../Examples/Vault.lean) shows in about 60 lines that a vault always holds
 its recorded total. **It assumes that these contracts don't stack their STX**, as locked STX can't be spent. Check that for your own.
 
+`Reached` and `ReachedStx` also cover other contracts that are deployed later, and whatever their top-level code calls.
+
+### Contracts that join others already on the chain
+
+`Reached` starts with nothing stored for any contract of `world`. If you deploy a contract for a token that people already hold, use `Joins`
+and `After`. [`Examples/NewBank.lean`](../Examples/NewBank.lean) shows it for the bank and its coin:
+
+```lean
+theorem always_covered {o : World} (others : ∀ c ∈ o, c.id ∉ world.ids) {s t u : State} (start : Joins world new o s t)
+    (h : After [] world o t u) : Covered u
+```
+
+`Joins world new o s t` says that deploying the contracts `new` of `world` in state `s` leads to `t`. `After held world o t u` says that the
+chain can get from `t` to `u`, where `held` are the contracts that don't stack their STX. `Joins.always` proves a property of all these states
+`u` as `ReachedStx.always` does, but you only show that it holds after the deployment of `new`.
+
+Of the contracts that were there before, this assumes only what the VM ensures: their storage has the declared types, and balances add up to
+at most the supply. So take care of three things:
+
+- **A new contract may already have tokens and STX.** Anyone can send some to its address before it is deployed, so a proof can't assume that its
+  balance starts at 0.
+- **`Typed` says nothing of constants that depend on the state.** If your property needs one of an old contract, such as `START#`, the
+  property has to say what it is, and you have to assume that of `s`.
+- **All of `new` is deployed with nothing in between.** If there were calls in between, use `Joins` once for each contract. The first one's
+  `Joins.always` gives what the next one assumes of it.
+
 ## Use a standard token
 
 `Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply

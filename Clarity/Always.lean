@@ -14,6 +14,9 @@ a function has to restore `I` first. The proof of a function can then take it th
 
 `ReachedStx.always` does the same for a property that also depends on the STX of some contracts of `w`, such as that a vault holds what it
 has recorded. Others can only raise that balance: STX leaves an account only when it is `tx-sender`. Stacking is what this leaves out, see `ReachedStx`.
+
+`Reached` starts with nothing stored for any contract of `w`. If some of them were on the chain before the others, `Joins` is the deployment of the
+new ones, `After` is what comes after it, and `Joins.always` does what `ReachedStx.always` does.
 -/
 namespace Clarity
 
@@ -610,6 +613,25 @@ structure Blank (w : World) (s : State) : Prop where
   supply : ∀ p ∈ w.ids, ∀ n, s.supply p n = 0
   nft : ∀ p ∈ w.ids, ∀ n i, s.nft p n i = none
 
+/-- The contracts of `w` that aren't in `new`. -/
+def World.without (w new : World) : World := w.filter fun c => decide (c.id ∉ new.ids)
+
+theorem World.without_self (w : World) : w.without w = [] := by
+  simp only [World.without, List.filter_eq_nil_iff, decide_eq_true_eq, Classical.not_not]
+  exact fun c hc => List.mem_map_of_mem hc
+
+theorem World.contract_without {w new : World} {p : Principal} (hp : p ∉ new.ids) : (w.without new).contract p = w.contract p := by
+  induction w with
+  | nil => rfl
+  | cons c w ih =>
+    simp only [World.without, List.filter_cons, World.contract] at ih ⊢
+    split <;> split <;> simp_all [World.contract]
+
+theorem World.Typed.nil {s : State} : World.Typed [] s := by
+  constructor
+  · constructor <;> intros <;> rename_i h _ <;> cases h
+  · intro _ _ _ h; cases h
+
 section
 variable {w o : World} (hw : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids)
 include hw ho
@@ -632,16 +654,26 @@ theorem deploy_fits {c : Contract} (hc : c ∈ w) (d : Nat) {s : State} (h : w.F
   simp only [Option.bind_some] at ht
   rw [ht] at hv; exact hv
 
-/-- Once `w` is deployed, its storage has the declared types. -/
-theorem deployed_typed {d : Nat} {s t : State} (hb : Blank w s) (h : World.deployAll (w ++ o) d w s = .ok () t) : w.Typed t := by
-  have fits : w.Fits s := ⟨fun p n t v ht hv => ?_, fun p n t u k v ht hv => ?_, fun p n t i q ht hv => ?_⟩
-  rotate_left
-  · simp only [World.varType, Option.bind_eq_some_iff] at ht
-    rw [hb.var p (World.contract_ids ht.choose_spec.1)] at hv; cases hv
-  · simp only [World.mapType, Option.bind_eq_some_iff] at ht
-    rw [hb.map p (World.contract_ids ht.choose_spec.1)] at hv; cases hv
-  · simp only [World.nftType, Option.bind_eq_some_iff] at ht
-    rw [hb.nft p (World.contract_ids ht.choose_spec.1)] at hv; cases hv
+/-- Once the contracts `new` of `w` are deployed, the storage of all of `w` has its declared types, if that of the others had before. -/
+theorem joined_typed {new : World} (hn : ∀ c ∈ new, c ∈ w) {d : Nat} {s t : State} (before : (w.without new).Typed s) (hb : Blank new s)
+    (h : World.deployAll (w ++ o) d new s = .ok () t) : w.Typed t := by
+  -- a declared type belongs to a contract that was there before, or to a new one, for which nothing is stored yet
+  have split {α : Type} {p : Principal} {g : Contract → Option α} {x : α} (hx : (w.contract p).bind g = some x) :
+      ((w.without new).contract p).bind g = some x ∨ p ∈ new.ids := by
+    by_cases hp : p ∈ new.ids
+    · exact .inr hp
+    · rw [World.contract_without hp]; exact .inl hx
+  have fits : w.Fits s := by
+    refine ⟨fun p n t v ht hv => ?_, fun p n t u k v ht hv => ?_, fun p n t i q ht hv => ?_⟩
+    · rcases split ht with ht | hp
+      · exact before.vars p n t v ht hv
+      · rw [hb.var p hp] at hv; cases hv
+    · rcases split ht with ht | hp
+      · exact before.maps p n t u k v ht hv
+      · rw [hb.map p hp] at hv; cases hv
+    · rcases split ht with ht | hp
+      · exact before.nfts p n t i q ht hv
+      · rw [hb.nft p hp] at hv; cases hv
   have go : ∀ cs s, (∀ c ∈ cs, c ∈ w) → w.Fits s → World.deployAll (w ++ o) d cs s = .ok () t →
       w.Fits t ∧ (∀ l, World.Sets l s → World.Sets l t) ∧ ∀ c ∈ cs, ∀ n, (∃ x ∈ c.init, x.1 = some n) → ∃ v, t.var c.id n = some v := by
     intro cs
@@ -661,16 +693,20 @@ theorem deployed_typed {d : Nat} {s t : State} (hb : Blank w s) (h : World.deplo
         · exact i2 [(x.id, n)] (fun y hy => by simp only [List.mem_singleton] at hy; subst hy; exact World.deploy_sets hd hn) _ (.head _)
         · exact i3 x hx n hn
       | _ => rw [hd] at e; cases e
-  have ⟨h1, _, h3⟩ := go w s (fun _ => id) fits h
+  have ⟨h1, h2, h3⟩ := go new s hn fits h
   refine ⟨h1, fun p n t' ht => ?_⟩
-  simp only [World.varType, Option.bind_eq_some_iff] at ht
-  obtain ⟨c, hc, hl⟩ := ht
-  obtain ⟨hm, rfl⟩ := World.contract_some hc
-  refine h3 c hm n ?_
-  simp only [World.asDeclared, Bool.and_eq_true] at hw
-  have := List.all_eq_true.1 hw.2 c hm
-  simp only [Bool.and_eq_true] at this
-  simpa using List.all_eq_true.1 this.2 _ (lookup_mem hl)
+  rcases split ht with ht | hp
+  · exact h2 [(p, n)] (fun y hy => by simp only [List.mem_singleton] at hy; subst hy; exact before.set p n t' ht) _ (.head _)
+  · obtain ⟨c, hc, rfl⟩ := List.mem_map.1 hp
+    simp only [World.varType, World.contract_mem hw (hn c hc), Option.bind_some] at ht
+    simp only [World.asDeclared, Bool.and_eq_true] at hw
+    have := List.all_eq_true.1 hw.2 c (hn c hc)
+    simp only [Bool.and_eq_true] at this
+    exact h3 c hc n (by simpa using List.all_eq_true.1 this.2 _ (lookup_mem ht))
+
+/-- Once `w` is deployed, its storage has the declared types. -/
+theorem deployed_typed {d : Nat} {s t : State} (hb : Blank w s) (h : World.deployAll (w ++ o) d w s = .ok () t) : w.Typed t :=
+  joined_typed hw ho (fun _ => id) (World.without_self w ▸ .nil) hb h
 end
 
 /-! Deployment, with calls to `w` opened as in a transaction. -/
@@ -732,12 +768,15 @@ structure Later (s t : State) : Prop where
   tenureHeight : s.tenureHeight ≤ t.tenureHeight
   balanced : Balanced t
 
-/-- What a chain can get to on which `w` was deployed, one after the other, and that has the other contracts `o`. -/
+/-- What a chain can get to on which `w` was deployed, one after the other, and that has the other contracts `o`. More of them can be deployed
+later (`deploy`), and their top-level code can call `w`. -/
 inductive Reached (w o : World) : State → Prop
   | deployed {s t d} : Blank w s → Balanced s → World.deployAll (w ++ o) d w s = .ok () t → Reached w o t
   | call {s} (d : Nat) (sender p : Principal) (f : String) (args : List Value) : Reached w o s → sender ∉ w.ids →
       Reached w o ((transact (w ++ o) d sender p f args s).result s).2
   | later {s t} : Reached w o s → Later s t → Reached w o t
+  | deploy {s t d} {c : Contract} : Reached w o s → c.id ∉ w.ids → .standard (principalCode c.id) ∉ w.ids → deploy (w ++ o) d c s = .ok () t →
+      Reached w o t
 
 theorem World.Typed.later {w : World} {s t : State} (h : w.Typed s) (l : Later s t) : w.Typed t := h.congr l.storage.1 l.storage.2.1 l.storage.2.2.2.2
 
@@ -751,12 +790,130 @@ inductive ReachedStx (held : List Principal) (w o : World) : State → Prop
   | call {s} (d : Nat) (sender p : Principal) (f : String) (args : List Value) : ReachedStx held w o s → sender ∉ w.ids →
       ReachedStx held w o ((transact (w ++ o) d sender p f args s).result s).2
   | later {s t} : ReachedStx held w o s → Later s t → StxKept held s t → ReachedStx held w o t
+  | deploy {s t d} {c : Contract} : ReachedStx held w o s → c.id ∉ w.ids → .standard (principalCode c.id) ∉ w.ids → deploy (w ++ o) d c s = .ok () t →
+      ReachedStx held w o t
 
 theorem Reached.toStx {w o : World} {s : State} (h : Reached w o s) : ReachedStx [] w o s := by
   induction h with
   | deployed h1 h2 h3 => exact .deployed h1 h2 h3
   | call d sender p f args _ hs ih => exact .call d sender p f args ih hs
   | later _ l ih => exact .later ih l fun _ h => by cases h
+  | deploy _ h1 h2 h3 ih => exact .deploy ih h1 h2 h3
+
+/-- `new`, which is part of `w`, is deployed on a chain that already has the rest of `w`: `s` is before, `t` after.
+
+Of the rest, this only takes what the VM ensures: its storage has the declared types, and balances add up to at most the supply. Anything else may
+have happened to it. `new` may already have some of its tokens, as anyone can send them to an address without a contract. All of `new` is
+deployed with nothing in between. If there were calls in between, use this once for each contract. -/
+structure Joins (w new o : World) (s t : State) : Prop where
+  before : (w.without new).Typed s
+  fresh : Blank new s
+  balanced : Balanced s
+  deployed : ∃ d, World.deployAll (w ++ o) d new s = .ok () t
+
+/-- What the chain can get to from `s` on, as in `ReachedStx`, however `w` got there. `held` can be empty. -/
+inductive After (held : List Principal) (w o : World) (s : State) : State → Prop
+  | refl : After held w o s s
+  | call {t} (d : Nat) (sender p : Principal) (f : String) (args : List Value) : After held w o s t → sender ∉ w.ids →
+      After held w o s ((transact (w ++ o) d sender p f args t).result t).2
+  | later {t u} : After held w o s t → Later t u → StxKept held t u → After held w o s u
+  | deploy {t u d} {c : Contract} : After held w o s t → c.id ∉ w.ids → .standard (principalCode c.id) ∉ w.ids → deploy (w ++ o) d c t = .ok () u →
+      After held w o s u
+
+theorem Balanced.deployAll {W : World} {d : Nat} : ∀ {cs : List Contract} {s t : State}, Balanced s → World.deployAll W d cs s = .ok () t → Balanced t
+  | [], _, _, h, e => by cases e; exact h
+  | c :: cs, s, t, h, e => by
+    simp only [World.deployAll] at e
+    have := h.deploy (w := W) (d := d) (c := c)
+    cases hd : Clarity.deploy W d c s <;> rw [hd] at e this <;> first | exact Balanced.deployAll this e | cases e
+
+/-- Then the storage of all of `w` has its declared types. -/
+theorem Joins.typed {w new o : World} {s t : State} (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (hn : ∀ c ∈ new, c ∈ w)
+    (h : Joins w new o s t) : w.Typed t :=
+  h.deployed.elim fun _ => joined_typed hd ho hn h.before h.fresh
+
+/-- `ReachedStx` is the case in which all of `w` is new. -/
+theorem ReachedStx.iff {held : List Principal} {w o : World} {u : State} : ReachedStx held w o u ↔ ∃ s t, Joins w w o s t ∧ After held w o t u := by
+  constructor
+  · intro h
+    induction h with
+    | deployed hb h1 h2 => exact ⟨_, _, ⟨World.without_self w ▸ .nil, hb, h1, _, h2⟩, .refl⟩
+    | call d sender p f args _ hs ih => obtain ⟨s, t, j, a⟩ := ih; exact ⟨s, t, j, .call d sender p f args a hs⟩
+    | later _ l k ih => obtain ⟨s, t, j, a⟩ := ih; exact ⟨s, t, j, .later a l k⟩
+    | deploy _ h1 h2 h3 ih => obtain ⟨s, t, j, a⟩ := ih; exact ⟨s, t, j, .deploy a h1 h2 h3⟩
+  · rintro ⟨s, t, ⟨-, hb, h1, d, h2⟩, a⟩
+    induction a with
+    | refl => exact .deployed hb h1 h2
+    | call d sender p f args _ hs ih => exact .call d sender p f args ih hs
+    | later _ l k ih => exact .later ih l k
+    | deploy _ h1 h2 h3 ih => exact .deploy ih h1 h2 h3
+
+/-- Deploying another contract keeps `I`, too. Its top-level code can call anything, also `w`. -/
+theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet) (o : World)
+    (d : Nat) {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids) {s : State} (h : Holds w I s) :
+    (deploy (w ++ o) d c s).Then (Holds w I) := by
+  have go : ∀ xs s, Holds w I s → (deploy.go (w ++ o) d c xs s).Then (Holds w I) := by
+    intro xs
+    induction xs with
+    | nil => exact fun _ h => h
+    | cons x xs ih =>
+      obtain ⟨n, e⟩ := x
+      intro s h
+      simp only [deploy.go]
+      refine Out.Then.step (P := Holds w I) ?_ fun v t ht => ?_
+      · refine eval_then (m := .all) (me := c.id) (who := who) (P := Holds w I) ?_ _ rfl (hw _ hs) _ _ s (Expr.mild_all _) h
+        refine ⟨fun ctx o vs s hc' hs _ h => .of_leaves ?_, fun s h => h.quiet hI (.clearMoved .refl), fun s t h => h.quiet hI (.addMoved .refl),
+          fun ctx f vs s hc' hs _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inr ⟨hc, hc'⟩) hs h,
+          fun ctx q f vs s _ hs _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) hs h,
+          fun ctx q f vs s _ hs _ _ h => callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) hs h, fun _ => hw _ hc⟩
+        have h1 : (evalOp ctx o vs s).Leaves (ChangedOnly (o.writes ctx.self) s) := evalOp_leaves (.changedOnly _) (fun _ => id) .refl
+        have h2 := evalOp_stxKept (o := o) (vs := vs) (s := s) (hn _ hs)
+        generalize evalOp ctx o vs s = r at h1 h2
+        cases r <;> first | exact h.outside hI hc (hc' ▸ h1) h2 | trivial
+      · cases n with
+        | none => exact ih _ ht
+        | some n =>
+          dsimp only
+          split <;> first
+            | exact ih _ (ht.outside hI hc (o := .varSet n .uint) (.setVar (by simp [Op.writes])) (fun _ _ => Nat.le_refl _))
+            | trivial
+  have := go c.init s h
+  unfold deploy
+  generalize deploy.go _ _ _ _ _ = y at this
+  cases y <;> first | exact this | exact h | trivial
+
+/-- **What holds now, holds from now on.** How the contracts got here doesn't matter. -/
+theorem After.always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet)
+    (hl : ∀ s t, w.Typed s → Later s t → StxKept held s t → I s → I t) {o : World} {s t : State}
+    (h0 : Holds w I s) (hb : Balanced s) (h : After held w o s t) : Holds w I t ∧ Balanced t := by
+  induction h with
+  | refl => exact ⟨h0, hb⟩
+  | call d sender p f args _ hs ih =>
+    refine ⟨Out.Then.result ?_ ih.1, ih.2.transact⟩
+    unfold transact; split
+    · exact callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) (hw _ hs) ih.1
+    · trivial
+  | later _ l hk ih => exact ⟨⟨ih.1.typed.later l, hl _ _ ih.1.typed l hk ih.1.holds⟩, l.balanced⟩
+  | @deploy _ _ d c _ h1 h2 h3 ih =>
+    have a := deploy_always hI hn hw ha hq step o d h1 h2 ih.1
+    have b := ih.2.deploy (w := w ++ o) (d := d) (c := c)
+    rw [h3] at a b; exact ⟨a, b⟩
+
+/-- **What holds in every state that the chain can get to**, if the contracts `new` of `w` were deployed when the others were already there.
+`h0` is about the deployment of `new` alone. -/
+theorem Joins.always {w new : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
+    (hI : AboutStx w cells held I) (hn : ∀ p, who p → p ∉ held) {act : Bool} {quiet : List Fn}
+    (hw : ∀ p, p ∉ w.ids → who p) (ha : act = true → ∀ p, who p) (hq : allQuiet w cells act quiet = true) (step : Steps w depth who I quiet)
+    (hl : ∀ s t, w.Typed s → Later s t → StxKept held s t → I s → I t) {o : World}
+    (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (part : ∀ c ∈ new, c ∈ w) {s t u : State} (start : Joins w new o s t)
+    (h0 : ∀ d, (World.deployAll (w ++ o) d new s).Then I) (h : After held w o t u) : Holds w I u ∧ Balanced u := by
+  obtain ⟨d, e⟩ := start.deployed
+  have := h0 d; rw [e] at this
+  exact After.always hI hn hw ha hq step hl ⟨start.typed hd ho part, this⟩ (start.balanced.deployAll e) h
 
 /-- **What holds in every state that the chain can get to**, also of the STX of the contracts `held`, if they don't stack it. -/
 theorem ReachedStx.always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}
@@ -765,25 +922,8 @@ theorem ReachedStx.always {w : World} {cells : List Cell} {held : List Principal
     (hl : ∀ s t, w.Typed s → Later s t → StxKept held s t → I s → I t) {o : World}
     (hd : w.asDeclared = true) (ho : ∀ c ∈ o, c.id ∉ w.ids) (h0 : ∀ d s, Blank w s → (World.deployAll (w ++ o) d w s).Then I) {s : State} (h : ReachedStx held w o s) :
     Holds w I s ∧ Balanced s := by
-  induction h with
-  | deployed hb h1 h2 =>
-    rename_i s t d
-    refine ⟨⟨deployed_typed hd ho hb h2, by have := h0 d s hb; rw [h2] at this; exact this⟩, ?_⟩
-    suffices ∀ cs s t, Balanced s → World.deployAll (w ++ o) d cs s = .ok () t → Balanced t from this _ _ _ h1 h2
-    intro cs
-    induction cs with
-    | nil => intro s t h e; cases e; exact h
-    | cons c cs ih =>
-      intro s t h e
-      simp only [World.deployAll] at e
-      have := h.deploy (w := w ++ o) (d := d) (c := c)
-      cases hd : deploy (w ++ o) d c s <;> rw [hd] at e this <;> first | exact ih _ _ this e | cases e
-  | call d sender p f args _ hs ih =>
-    refine ⟨Out.Then.result ?_ ih.1, ih.2.transact⟩
-    unfold transact; split
-    · exact callN_alwaysStx hI hn hw ha hq step o d _ _ _ _ _ _ (.inl rfl) (hw _ hs) ih.1
-    · trivial
-  | later _ l hk ih => exact ⟨⟨ih.1.typed.later l, hl _ _ ih.1.typed l hk ih.1.holds⟩, l.balanced⟩
+  obtain ⟨s, t, j, a⟩ := ReachedStx.iff.1 h
+  exact j.always hI hn hw ha hq step hl hd ho (fun _ => id) (fun d => h0 d s j.fresh) a
 
 /-- **What holds in every state that the chain can get to.** -/
 theorem Reached.always {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {who : Principal → Prop} (hI : About w cells I) {act : Bool} {quiet : List Fn}

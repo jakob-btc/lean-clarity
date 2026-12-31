@@ -51,6 +51,7 @@ theorem, `always_solvent`, shows that a solvent bank stays solvent after any cal
 | [Coin](Examples/Coin.lean) | A token meets the library's specification of a correct standard token (SIP-010), which the bank's proofs then use |
 | [Split](Examples/Split.lean) | Paying two people through a contract never takes the bank's coins, unless the bank itself calls it |
 | [Vault](Examples/Vault.lean) | A vault always holds at least the total that it has recorded for its users, whatever anyone and any other contract calls |
+| [New bank](Examples/NewBank.lean) | The bank always holds its total, also if the coin was in use for years before the bank was deployed |
 | [Owned](Examples/Owned.lean) | Only the owner can change a setting, in two lines of proof |
 | [hBTC](hbtc/README.md) | Seventeen properties of the live Hermetica Bitcoin vault of nine contracts, such as: its funds cover every funded claim, under stated assumptions |
 
