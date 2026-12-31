@@ -4,7 +4,8 @@
 
 Every function and keyword of Clarity 1 to 7, as mainnet runs them now (epoch 4.1), except for the differences at the end of this
 page. Where the model has no answer, the parser refuses the contract or the run stops with `stuck`, which no theorem in the `Sat` form
-allows. So a gap can't make such a theorem true by accident.
+allows. So a gap can't make such a theorem true by accident. Theorems about a whole chain, such as `Reached.always`, do pass over such a run: see [what a
+statement leaves open](guide.md#what-a-statement-leaves-open).
 
 Load only contracts that the VM accepts, such as deployed ones. The loader isn't a type checker, and doesn't report most mistakes. It
 does refuse contracts that would run differently here. Two cases can surprise, because the VM accepts them: tuples with different
@@ -159,7 +160,7 @@ calls and blocks between the deployments of the project's contracts, or of anoth
 - The simulator's tenure and burn heights rise together, so a mix-up of the two would go unnoticed.
 - **More than 2^128 units of a token moved in one transaction.** The VM adds up movements per public call and per `as-contract?`, and
   drops those of a call that fails. The model adds up the whole transaction, and doesn't check when an `as-contract?` ends. So one can
-  abort where the other succeeds, and a theorem that such a call never succeeds could be false. This takes single amounts near 2^127.
+  abort where the other succeeds, and a theorem that such a call never succeeds, or a rule about a whole chain, could be false. This takes single amounts near 2^127.
 - In epoch 3.3, a deployment that both sends and burns STX under an allowance fails. The model follows later epochs.
 - Stacking itself isn't modelled. An STX balance is what the account can spend; what it has locked is given by the state, and doesn't change.
 - `get-block-info?` counts tenures on mainnet, and only the testnet side was compared. The simulator can't say what a block's miner

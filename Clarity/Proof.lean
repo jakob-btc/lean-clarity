@@ -538,6 +538,7 @@ macro_rules
 /-- Fails the build if a theorem has a gap or relies on anything beyond Lean's three standard axioms. -/
 elab "check_axioms " t:ident : command => do
   let n ← Lean.Elab.Command.liftCoreM (Lean.Elab.realizeGlobalConstNoOverloadWithInfo t)
+  unless (← Lean.getEnv).find? n matches some (.thmInfo _) do throwError "{n} isn't a theorem, so nothing is proved"
   for a in ← Lean.Elab.Command.liftCoreM (Lean.collectAxioms n) do
     unless [``propext, ``Classical.choice, ``Quot.sound].contains a do throwError "{n} uses {a}"
 

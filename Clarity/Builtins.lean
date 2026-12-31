@@ -38,6 +38,8 @@ inductive Answer where
   | value (v : Value)
   | error (e : Err)
   | illTyped
+  /-- The VM has an answer here, and the model doesn't know which. -/
+  | noAnswer (what : String)
 
 /-! ## Numbers -/
 
@@ -254,7 +256,7 @@ def evalPure (o : PureOp) (args : List Value) : Answer :=
       -- the VM first checks `x` against the list's type, which values here don't carry. It fits if it always has the same size or
       -- an item is like it; otherwise the model has no answer
       | .list _ => if x.fixed || vs.any (·.within x) then .value (if i < vs.length then .some (.list (vs.set i x)) else .none)
-        else .illTyped
+        else .noAnswer "`replace-at?` with an item unlike those in the list"
       | _ => if i < vs.length then if v.holds x = true then .value (.some (v.ofItems (vs.set i x))) else .error .check
         else .value .none
     | none => .illTyped
@@ -267,7 +269,7 @@ def evalPure (o : PureOp) (args : List Value) : Answer :=
     | some r => .value r
     | none => .illTyped
   | .fromConsensus t, [.buff b] => match t.decode b with
-    | some r => if r.clear = true then .value (.some r.value) else .illTyped
+    | some r => if r.clear = true then .value (.some r.value) else .noAnswer "`from-consensus-buff?` for an unusual encoding"
     | none => .value .none
   | .sized n, [.buff b] => if b.length = n then .value (.buff b) else if b.length < n then .error .check else .illTyped
   | .tokenName, [.ascii t] => if isTokenName t = true then .value (.ascii t) else .error .badName

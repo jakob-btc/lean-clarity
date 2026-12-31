@@ -3,7 +3,7 @@ import Clarity.Auto
 /-!
 # Example: what never changes back, and what never changes without notice
 
-`settings.clar` has a fee that only the owner can change, a day of Bitcoin blocks after asking for it, and never again once it is frozen. Each rule
+`settings.clar` has a fee that only the owner can change, 144 Bitcoin blocks after asking for it, and never again once it is frozen. Each rule
 here compares a state `s` with any later one `t`, whatever anyone calls in between, in any order, and whatever other contracts there are or will be.
 -/
 namespace Examples.Settings
@@ -59,7 +59,7 @@ theorem notice (typed : world.Typed s) (balanced : Balanced s) (h : After [] wor
   After.rule (cells := cells) (depth := 12) (quiet := []) (about := fun s => by clar_about Notice [asked, due, fee]) (steps := by each_function; clar_leaves Notice [asked, due, fee])
     (later := fun s => by clar_later Notice [asked, due, fee]) (start := fun s _ => ⟨Nat.le_refl _, fun h => .inr ⟨rfl, by simp [h]⟩⟩) rfl typed balanced h
 
-/-- **The fee never changes without notice.** -/
+/-- **The fee never changes without notice:** if no request is waiting, it stays the same for 144 blocks. While one is waiting, this says nothing. -/
 theorem never_sooner (typed : world.Typed s) (balanced : Balanced s) (h : After [] world o s t) (quiet : asked s = false)
     (soon : t.burnHeight < s.burnHeight + 144) : fee t = fee s :=
   (((notice typed balanced h).2 quiet).resolve_left (by omega)).1

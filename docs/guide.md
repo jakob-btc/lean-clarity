@@ -1,10 +1,288 @@
 # Guide
 
-How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples/Bank.lean) is the best place to see it done.
+How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples/Bank.lean) is the best place to see it done. The program
+`clarity`, which answers questions about a project without Lean, is in the [second part](#install).
+
+## Set up
+
+[Install Lean](https://lean-lang.org/install/), copy this repository's `lean-toolchain` next to your contracts, and add a
+`lakefile.toml`:
+
+```toml
+name = "my-proofs"
+defaultTargets = ["Proofs"]
+moreLeanArgs = ["-M6000"] # stop with a message at 6 GB of memory, when a proof runs away
+
+[[require]]
+name = "lean-clarity"
+git = "https://github.com/jakob-btc/lean-clarity"
+rev = "v0.5.0" # a fixed version, since an update can break proofs
+
+# Rebuild the proofs when a contract changes.
+[[input_dir]]
+name = "contracts"
+path = "contracts"
+text = true
+filter.extension = ["clar"]
+
+[[lean_lib]]
+name = "Proofs"
+needs = ["contracts"]
+```
+
+Write your proofs in `Proofs.lean`, starting with `import Clarity`, and run `lake build` in that folder; contract paths are
+relative to it. Keep the contracts in the folder that `input_dir` names. Lake doesn't watch other files, so if one changed there, the
+last build would still look good.
+
+The number after `version` in `clarity_contract` is the Clarity version that the contract was deployed with, from 1 to 7.
+
+**From 0.5 to 0.6:** the chain that `Reached` and `ReachedStx` describe now also has contracts that are deployed later, so an induction on
+one of them has a new case, `deploy`. `clar_run` now stops with a message at a value whose type isn't known.
+`clar_keep` warns where the model can't follow a function, and `check_axioms` refuses what isn't a theorem.
+
+**From 0.2 to 0.3:** the model now checks declared types wherever the VM does, so some proofs need changes. A call whose arguments don't have
+the declared types aborts, and so does storing such a value. Use `world.Typed s` for what storage holds, instead of your own definition.
+`FnDef` has a new field `types`, and `Decls.params` is gone.
+
+## Reference
+
+| To | Use |
+| --- | --- |
+| Load a contract | `clarity_contract Name from "file.clar" at "SP….name" version 4` |
+| Say which contracts can call each other | `clarity_world w := [A, B]` |
+| Call a function as a user / as anyone | `transact w depth user contract "fn" args state` / `callN w depth true ctx contract "fn" args state` |
+| Say what storage holds | `world.Typed s`, `h.var`, `h.map` and `simp only [clar_typed]`, in [`Clarity/Typed.lean`](../Clarity/Typed.lean). [More below](#say-what-storage-holds) |
+| State something for any arguments | `callN_takes`: a call whose arguments don't have the declared types aborts, so only the others matter. Inside a run, `clar_args h` does this |
+| State that a call succeeds | Give arguments of the declared types, since it aborts otherwise. For a contract given as a trait, say which one it is: a call to it aborts if it doesn't fit |
+| Use a constant that depends on the state, say `START` | Assume that it was set: `s.var contract "START#" = some v`. Deployment sets it. In a state without it, a function that uses it is stuck |
+| State what a call does | `(callN …).Sat fun result state' => …`. An abort is allowed; running into something the model has no answer for is not |
+| Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
+| Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
+| Get a run going again that stops at an operation | Say what type the value there has, for instance with `h : s.var contract "name" = some (.uint n)`, and use `clar_run [h]`. Without that, every operation would be possible |
+| Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
+| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append` in [`Clarity/Always.lean`](../Clarity/Always.lean) |
+| Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
+| Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
+| Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
+| Use what holds for every contract, or prove such a fact | `Balanced`, `callN_keeps`, in [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) |
+| Reason about the sum of a map's entries | `SumAtMost` in [`Clarity/Total.lean`](../Clarity/Total.lean) |
+| Bound what an `as-contract?` block can take from its contract, whatever it calls | `asContract_caps`, in [`Clarity/Allowances.lean`](../Clarity/Allowances.lean) |
+| Fail the build on a gap in a proof | `check_axioms theorem`, or `lake build --wfail` for all of them |
+| Find out why a goal turned into `False` | `set_option trace.clarity.stuck true` |
+
+## Three ways to prove something
+
+**Run the function.** This is about the bank example's `deposit`, for any amount and any caller. It moves the caller's coins and
+records them, or returns an error and changes nothing. `Sat` also allows a run that aborts, which the VM undoes. `clar_run` leaves one goal for each way the call can end:
+
+```lean
+theorem deposit (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat) :
+    (callN world (d + 5) true ctx bank "deposit" [.uint a] s).Sat fun v s' =>
+      v = .ok (.bool true) ∧ Booked s ctx.sender ctx.sender bank a (owed s ctx.sender + a) (total s + a) s' ∨
+        (∃ e, v = .err e) ∧ s' = s := by
+  …
+  clar_run [h1, h2]
+  …
+```
+
+**Read what it can write.** `cellsWritten` lists everything a function could write, including through the contracts it
+calls, and `callN_changesOnly` proves that it writes nothing else. One line shows that the bank touches only its own
+records and the coins:
+
+```lean
+theorem bank_changes … : (callN world d true ctx bank f args s).Keeps
+    [.var bank "total", .map bank "balances", .ft coin "coin"] s := …
+```
+
+**Extend one fact to every caller.** `staysWithin` combines both ways of proving. You prove one fact about the few functions that
+matter, and the source check extends it to whatever calls them. In [`Examples/Split.lean`](../Examples/Split.lean) that fact is that `transfer` never lowers the bank's coins
+unless the bank calls it. One more line shows the same for a contract that makes several transfers, without running it.
+
+## Show who a function works for
+
+`onlyFor` checks the source for a comparison of the caller with an owner. This is all it takes for a setting that only the owner can
+change, in [`Examples/Owned.lean`](../Examples/Owned.lean):
+
+```lean
+contractCall_only (who := .caller) (keys := [.var owned "owner"]) (by decide +kernel) run
+```
+
+It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`,
+and `who := .either` for a function that checks one or the other. With several keys, one of them let the address through:
+
+| Key | Lets through |
+| --- | --- |
+| `.var c "owner"` | the address in a variable |
+| `.field c "config" "owner"` | the address in a field of a variable |
+| `.listed c "admins"` | those in a list that a variable holds |
+| `.entry c "admins"` | those with an entry in a map. The entry may still say `false` |
+| `.flag c "admins"` | those whose entry in a map is `true`, checked with `default-to false` or `(is-eq … (some true))` |
+| `.address addr!"SP….dao"` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
+
+The check follows the address through `let`, arguments, private functions and calls to other contracts. It understands `asserts!`,
+`try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you.
+
+If the rule is more than that, and a function checks it and returns an error, prove once which addresses that function refuses
+(`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
+[hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
+
+## Show what always holds
+
+`Reached world o s` says that the chain can get to state `s`, from the deployment of `world` on, with any calls by anyone and any other
+contracts `o`. `Reached.always` proves a property of all these states from one function at a time. The files that
+`clarity prove --proof` writes use it.
+
+For a property that depends on what STX your contracts hold, use `ReachedStx.always`. Others can only add to that, since STX leaves an
+account only when it is `tx-sender`. [`Examples/Vault.lean`](../Examples/Vault.lean) shows in about 60 lines that a vault always holds
+its recorded total. **It assumes that these contracts don't stack their STX**, as locked STX can't be spent. Check that for your own.
+
+`Reached` and `ReachedStx` also cover other contracts that are deployed later, and whatever their top-level code calls.
+
+### Contracts that join others already on the chain
+
+`Reached` starts with nothing stored for any contract of `world`. If you deploy a contract for a token that people already hold, use `Joins`
+and `After`. [`Examples/NewBank.lean`](../Examples/NewBank.lean) shows it for the bank and its coin:
+
+```lean
+theorem always_covered {o : World} (others : ∀ c ∈ o, c.id ∉ world.ids) {s t u : State} (start : Joins world new o s t)
+    (h : After [] world o t u) : Covered u
+```
+
+`Joins world new o s t` says that deploying the contracts `new` of `world` in state `s` leads to `t`. `After held world o t u` says that the
+chain can get from `t` to `u`, where `held` are the contracts that don't stack their STX. `Joins.always` proves a property of all these states
+`u` as `ReachedStx.always` does, but you only show that it holds after the deployment of `new`.
+
+Of the contracts that were there before, this assumes only what the VM ensures: their storage has the declared types, and balances add up to
+at most the supply. So take care of three things:
+
+- **A new contract may already have tokens and STX.** Anyone can send some to its address before it is deployed, so a proof can't assume that its
+  balance starts at 0.
+- **`Typed` says nothing of constants that depend on the state.** If your property needs one of an old contract, such as `START#`, the
+  property has to say what it is, and you have to assume that of `s`.
+- **All of `new` is deployed with nothing in between.** If there were calls or blocks in between, use `Joins` once for each contract. The first one's
+  `Joins.always` gives what the next one assumes of it.
+
+### Rules about change over time
+
+A rule compares a state `s` with any later one `t`: once frozen, always frozen, or a count that never goes down. Write it as `R s t`, and
+`After.rule` proves it from three things: it holds if nothing has happened, every public function keeps it, and so does time passing.
+[`Examples/Settings.lean`](../Examples/Settings.lean) shows three:
+
+```lean
+/-- Once frozen, it stays so, and the fee stays the same. -/
+def Frozen (s t : State) : Prop := frozen s = true → frozen t = true ∧ fee t = fee s
+
+theorem once_frozen (typed : world.Typed s) (balanced : Balanced s) (h : After [] world o s t) : Frozen s t
+```
+
+`clar_about`, `clar_leaves` and `clar_later` take the rule, and in brackets the other definitions that it uses.
+
+- **"Not without notice" also has to say what is waiting.** That the fee is the same isn't enough to go on from one call to the next: the rule
+  also says that whatever was asked for meanwhile comes after the notice. See `Notice` in the example.
+- **If a rule needs something to be true at the start, make it a condition on `s`**, and show in the rule that it stays so. The
+  [hBTC project](../hbtc/Hermetica/Notice.lean) does this for a waiting time of at least a day.
+- **A notice that something changes isn't a notice of what it becomes.** The example's rule says that a fee can only change 144 blocks after some
+  request. That it is the fee that was asked for holds there because each request starts the wait again. If a waiting request could be
+  changed, the same rule would still hold, so add to it that what is waiting stays the same.
+- **It says what can't happen**, not what can: "the owner can always unfreeze it" isn't such a rule.
+
+### What only some accounts can do
+
+"Nobody but a listed minter can create coins" isn't true of a chain with any other contracts: a listed one may let everyone in. What a check of
+`contract-caller` or `tx-sender` does give is a rule about the transactions in which none of the listed ones takes part. `transact_without` proves it, for a list
+`out` of accounts and contracts. [`Examples/Mint.lean`](../Examples/Mint.lean) shows it:
+
+```lean
+theorem only_listed {known : List Principal} {o : World} {s : State} (typed : world.Typed s) (boss : owner s ∈ known) (listed : ∀ p, Listed s p → p ∈ known)
+    (apart : ∀ c ∈ world ++ o, c.id ∉ known) {sender : Principal} (other : sender ∉ known) (d : Nat) (p : Principal) (f : String) (args : List Value) :
+    ((transact (world ++ o) d sender p f args s).result s).2.supply gold "gold" ≤ s.supply gold "gold"
+```
+
+- **Each step may assume that neither its caller nor `tx-sender` is in `out`.** `StepsWithout.of` gives you that for every function that you run, and `clar_keep` does the rest.
+- **`apart` leaves the contracts in `out` out of this transaction**: any call to one of them fails, as if it weren't deployed. So the rule says
+  nothing about a transaction that calls one, even if that call changes nothing. The same goes for a contract of your own that is on the list.
+- **The property has to say that `out` stays complete.** Here it also says that the owner and everyone on the list are in `known`.
+
+This is about calls. `deploy_without` says the same of deploying another contract, which can call yours: see `only_listed_deploy`.
+
+## Use a standard token
+
+`Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply
+are what they should be, and that its other read-only functions return values of the right types.
+[`Examples/Coin.lean`](../Examples/Coin.lean) proves it for a small token in a few lines, and the
+[hBTC project](../hbtc/Hermetica/Tokens.lean) for sBTC and hBTC.
+
+A contract that uses the token then needs only that, and not the token's code. After `clar_stop "coin.transfer"` the run stops at each
+transfer, and `transferred` gives the ways it can have ended:
+
+```lean
+generalize hx : callN world _ _ _ _ "transfer" _ _ = x
+rcases token_correct.transferred (memo := none) trivial hx with ⟨t, rfl, -, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩
+```
+
+Here `m : TokenMoved …` says what moved, and `m.var` and `m.map` that storage is as before. `Sip010` allows a token that refuses every
+transfer. If you need one to succeed, prove `Token.Delivers` too. Read the `Token` that a theorem is about: its field `may` says whose
+coins a call may send, and `needs` what storage has to hold.
+
+## Say what storage holds
+
+A theorem about a function that reads a variable or a map has to say what is there. Without that, the run gets `stuck`, and the goal
+turns into `False`. Assume `world.Typed s`: every variable is set, and everything stored has the type that its contract declares. That
+isn't a restriction. The VM checks each value before it stores it, and so does the model, so the library proves for every contract that
+it holds after deployment (`World.typed_deployed`) and that no call can change it (`World.Typed.call`).
+
+`clar_typed` turns a declared type into the value's parts. This reads the bank's total, where `total s` is the number:
+
+```lean
+theorem read_total {s : State} (h : world.Typed s) : s.var bank "total" = some (.uint (total s)) := by
+  obtain ⟨v, hv, ht⟩ := h.var bank "total" rfl
+  simp only [clar_typed] at ht
+  obtain ⟨n, rfl⟩ := ht
+  simp [total, hv]
+```
+
+`h.map` does the same for a map. An entry can also be missing, so it gives two cases. Then pass those facts to the tactic:
+
+```lean
+  have h1 := read_total h
+  have h2 := read_balance h ctx.sender
+  simp only [clar_find, key] at h1 h2 ⊢
+  rcases h2 with h2 | h2 <;> clar_run [h1, h2]
+```
+
+If you don't need names of your own for the values, `clar_run_typed` does all of this: with `h : world.Typed s` among the assumptions, it gives
+each variable and entry its declared type. The total is then `(s.varOf bank "total").nat`.
+
+The fields of a tuple are in alphabetical order.
+
+## What a statement leaves open
+
+- **`Sat` doesn't say that a call succeeds.** It allows an abort. State the result, as `can_withdraw` does, if you need one.
+- **Rules about a whole chain say nothing about a call that the model can't follow.** `Reached`, `Joins`, `After` and `transact_without` take a
+  run that gets `stuck` as one that changes nothing, although the VM may go on. That takes one of the few things for which [the model has no
+  answer](model.md#known-differences-from-the-vm), such as some uses of `replace-at?`. `clar_keep` warns if it meets one in your contracts, and
+  `lake build --wfail` then fails. To be sure of a function, prove a theorem with `Sat` about it, which can't hold if a run gets `stuck`. For
+  that, all contracts that it calls have to be known.
+- **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`,** either. The source checks (`changesOnly`, `staysWithin`,
+  `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
+  can pass `closedWorld := true`; the result is then only about callees in the world.
+- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at a field of a map's entry, or one more
+  than five calls deep. Run such a function instead.
+- **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
+  the next one twice took 3 seconds, and 22 took 38.
+
+## Checking the model against your contracts
+
+A proof is only as good as the model, so replay your own contracts too. This runs from a clone of this repository, with your
+project in a folder of it, as [`hbtc/`](../hbtc/README.md) is:
+
+1. Write a recording script like [`harness/examples.mjs`](../harness/examples.mjs): deploy your contracts, name the functions
+   whose every branch should be reached, and make calls.
+2. Record and replay it as [`hbtc/scripts/compare.sh`](../hbtc/scripts/compare.sh) does.
 
 ## Install
 
-For Mac and Linux, this puts the program `clarity` into the current folder. It needs nothing else, not even Lean:
+From here on, this guide is about the program `clarity`. For Mac and Linux, this puts it into the current folder. It needs nothing else, not even Lean:
 
 ```bash
 curl -fsSL "https://github.com/jakob-btc/lean-clarity/releases/latest/download/clarity-$(uname -s)-$(uname -m).tar.gz" | tar xz clarity
@@ -236,15 +514,19 @@ lake exe clarity prove --proof proofs Clarinet.toml
 Then you no longer have to trust `clarity prove`, only Lean, [the model](model.md) and what the theorem says. `proofs/Proof.lean` ends with one
 theorem for each property: in every state that the chain can get to from the deployment on, whatever other contracts there are, a call of
 the property returns `true`. Here, the contracts are deployed one after the other, in the order of the list `world`, with nothing in between.
+So it doesn't cover a token that was in use before your contract was deployed. For that, there is only what `clarity prove` says, or a proof with
+[`Joins`](#contracts-that-join-others-already-on-the-chain).
 Next to the proof are the contracts that it is about, together with their properties. The folder must be a new one, or one from an earlier run,
 whose files are replaced.
 
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
-confirmation, and so can one that takes more than 6 GB of memory. Properties about sums aren't written for Lean yet.
+confirmation, and so can one that takes more than 6 GB of memory. If [the model has no answer](model.md#known-differences-from-the-vm) for some
+way through a function, Lean confirms none. Properties about sums aren't written for Lean yet.
 
 For a [property about calls](#properties-about-calls), the theorem says that the test passes in each of these states: it returns no error, and its
-own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any call of the project's contracts in its place.
+own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any one call of the
+project's contracts in its place, by whoever runs the test.
 [`Clarity/Test.lean`](../Clarity/Test.lean) defines what running a test means.
 
 With `--json`, each proved property has `"lean": true` if Lean confirmed it, and `false` if not, or if you didn't ask.
@@ -252,7 +534,7 @@ With `--json`, each proved property has `"lean": true` if Lean confirmed it, and
 ### In CI
 
 `clarity prove` exits with 0 if nothing is broken, also when it doesn't know. It exits with 1 if a property is broken, a contract can't be
-used or can never be deployed, or Lean can't be asked with `--proof`, and with 2 if there is nothing to ask or an option is wrong. Functions
+used or can never be deployed, or `--proof` ends with "Lean confirms none of them", and with 2 if there is nothing to ask or an option is wrong. Functions
 that look like properties and aren't, such as a public `test-` function, are named and not looked at.
 
 Most projects take less than half a minute, some a few. After ten, it stops. For a large project, `--function` picks single properties. It
@@ -286,270 +568,11 @@ see that nothing happens.
 - An abort in a public function that the test calls ends the test, and is no failure: the VM undoes that call. An abort in the test's own code
   is one. If it can only come from a number that is too large, the answer names it: "proved, unless a number in the test is too large". With `--json`
   that is `proved-unless`. To rule such numbers out, return `(ok false)` for them.
+- **So a test can't show that a call succeeds.** `(ok (asserts! (is-ok (withdraw)) (err u1)))` is also proved if `withdraw` always aborts, and a test
+  that always returns `(ok false)` is proved, too. Use a Lean theorem for that, as `can_withdraw` in [`Examples/Bank.lean`](../Examples/Bank.lean).
+- **`any-call` is one call, not a transaction.** Another contract can call yours several times in one transaction, so "at most 5 per call" isn't "at
+  most 5 per transaction".
+- **Put a test beside the contract whose functions it calls.** In a `contract-call?`, `contract-caller` is the contract with the test, not whoever
+  runs it. So a test elsewhere that `set-fee` always fails says nothing about users who call `set-fee` themselves.
 - A test with a loop in its own code can't be proved.
 - To break a test, `clarity prove` only tries the functions of its own contract as `any-call`, and only accounts run it.
-
-## Set up
-
-[Install Lean](https://lean-lang.org/install/), copy this repository's `lean-toolchain` next to your contracts, and add a
-`lakefile.toml`:
-
-```toml
-name = "my-proofs"
-defaultTargets = ["Proofs"]
-moreLeanArgs = ["-M6000"] # stop with a message at 6 GB of memory, when a proof runs away
-
-[[require]]
-name = "lean-clarity"
-git = "https://github.com/jakob-btc/lean-clarity"
-rev = "v0.5.0" # a fixed version, since an update can break proofs
-
-# Rebuild the proofs when a contract changes.
-[[input_dir]]
-name = "contracts"
-path = "contracts"
-text = true
-filter.extension = ["clar"]
-
-[[lean_lib]]
-name = "Proofs"
-needs = ["contracts"]
-```
-
-Write your proofs in `Proofs.lean`, starting with `import Clarity`, and run `lake build` in that folder; contract paths are
-relative to it. Keep the contracts in the folder that `input_dir` names. Lake doesn't watch other files, so if one changed there, the
-last build would still look good.
-
-The number after `version` in `clarity_contract` is the Clarity version that the contract was deployed with, from 1 to 7.
-
-**From 0.2 to 0.3:** the model now checks declared types wherever the VM does, so some proofs need changes. A call whose arguments don't have
-the declared types aborts, and so does storing such a value. Use `world.Typed s` for what storage holds, instead of your own definition.
-`FnDef` has a new field `types`, and `Decls.params` is gone.
-
-## Reference
-
-| To | Use |
-| --- | --- |
-| Load a contract | `clarity_contract Name from "file.clar" at "SP….name" version 4` |
-| Say which contracts can call each other | `clarity_world w := [A, B]` |
-| Call a function as a user / as anyone | `transact w depth user contract "fn" args state` / `callN w depth true ctx contract "fn" args state` |
-| Say what storage holds | `world.Typed s`, `h.var`, `h.map` and `simp only [clar_typed]`, in [`Clarity/Typed.lean`](../Clarity/Typed.lean). [More below](#say-what-storage-holds) |
-| State something for any arguments | `callN_takes`: a call whose arguments don't have the declared types aborts, so only the others matter. Inside a run, `clar_args h` does this |
-| State that a call succeeds | Give arguments of the declared types, since it aborts otherwise. For a contract given as a trait, say which one it is: a call to it aborts if it doesn't fit |
-| Use a constant that depends on the state, say `START` | Assume that it was set: `s.var contract "START#" = some v`. Deployment sets it. In a state without it, a function that uses it is stuck |
-| State what a call does | `(callN …).Sat fun result state' => …`. An abort is allowed; running into something the model has no answer for is not |
-| Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
-| Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
-| Get a run going again that stops at an operation | Say what type the value there has, for instance with `h : s.var contract "name" = some (.uint n)`, and use `clar_run [h]`. Without that, every operation would be possible |
-| Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
-| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append` in [`Clarity/Always.lean`](../Clarity/Always.lean) |
-| Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
-| Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
-| Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
-| Use what holds for every contract, or prove such a fact | `Balanced`, `callN_keeps`, in [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) |
-| Reason about the sum of a map's entries | `SumAtMost` in [`Clarity/Total.lean`](../Clarity/Total.lean) |
-| Bound what an `as-contract?` block can take from its contract, whatever it calls | `asContract_caps`, in [`Clarity/Allowances.lean`](../Clarity/Allowances.lean) |
-| Fail the build on a gap in a proof | `check_axioms theorem`, or `lake build --wfail` for all of them |
-| Find out why a goal turned into `False` | `set_option trace.clarity.stuck true` |
-
-## Three ways to prove something
-
-**Run the function.** This is about the bank example's `deposit`, for any amount and any caller. It moves the caller's coins and
-records them, or returns an error and changes nothing. `Sat` also allows a run that aborts, which the VM undoes. `clar_run` leaves one goal for each way the call can end:
-
-```lean
-theorem deposit (d : Nat) (ctx : Ctx) (s : State) (h : world.Typed s) (a : Nat) :
-    (callN world (d + 5) true ctx bank "deposit" [.uint a] s).Sat fun v s' =>
-      v = .ok (.bool true) ∧ Booked s ctx.sender ctx.sender bank a (owed s ctx.sender + a) (total s + a) s' ∨
-        (∃ e, v = .err e) ∧ s' = s := by
-  …
-  clar_run [h1, h2]
-  …
-```
-
-**Read what it can write.** `cellsWritten` lists everything a function could write, including through the contracts it
-calls, and `callN_changesOnly` proves that it writes nothing else. One line shows that the bank touches only its own
-records and the coins:
-
-```lean
-theorem bank_changes … : (callN world d true ctx bank f args s).Keeps
-    [.var bank "total", .map bank "balances", .ft coin "coin"] s := …
-```
-
-**Extend one fact to every caller.** `staysWithin` combines both ways of proving. You prove one fact about the few functions that
-matter, and the source check extends it to whatever calls them. In [`Examples/Split.lean`](../Examples/Split.lean) that fact is that `transfer` never lowers the bank's coins
-unless the bank calls it. One more line shows the same for a contract that makes several transfers, without running it.
-
-## Show who a function works for
-
-`onlyFor` checks the source for a comparison of the caller with an owner. This is all it takes for a setting that only the owner can
-change, in [`Examples/Owned.lean`](../Examples/Owned.lean):
-
-```lean
-contractCall_only (who := .caller) (keys := [.var owned "owner"]) (by decide +kernel) run
-```
-
-It says that if the call `run` succeeded, `contract-caller` was the address in the variable `owner`. `who := .sender` is for `tx-sender`,
-and `who := .either` for a function that checks one or the other. With several keys, one of them let the address through:
-
-| Key | Lets through |
-| --- | --- |
-| `.var c "owner"` | the address in a variable |
-| `.field c "config" "owner"` | the address in a field of a variable |
-| `.listed c "admins"` | those in a list that a variable holds |
-| `.entry c "admins"` | those with an entry in a map. The entry may still say `false` |
-| `.flag c "admins"` | those whose entry in a map is `true`, checked with `default-to false` or `(is-eq … (some true))` |
-| `.address addr!"SP….dao"` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
-
-The check follows the address through `let`, arguments, private functions and calls to other contracts. It understands `asserts!`,
-`try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you.
-
-If the rule is more than that, and a function checks it and returns an error, prove once which addresses that function refuses
-(`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
-[hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
-
-## Show what always holds
-
-`Reached world o s` says that the chain can get to state `s`, from the deployment of `world` on, with any calls by anyone and any other
-contracts `o`. `Reached.always` proves a property of all these states from one function at a time. The files that
-`clarity prove --proof` writes use it.
-
-For a property that depends on what STX your contracts hold, use `ReachedStx.always`. Others can only add to that, since STX leaves an
-account only when it is `tx-sender`. [`Examples/Vault.lean`](../Examples/Vault.lean) shows in about 60 lines that a vault always holds
-its recorded total. **It assumes that these contracts don't stack their STX**, as locked STX can't be spent. Check that for your own.
-
-`Reached` and `ReachedStx` also cover other contracts that are deployed later, and whatever their top-level code calls.
-
-### Contracts that join others already on the chain
-
-`Reached` starts with nothing stored for any contract of `world`. If you deploy a contract for a token that people already hold, use `Joins`
-and `After`. [`Examples/NewBank.lean`](../Examples/NewBank.lean) shows it for the bank and its coin:
-
-```lean
-theorem always_covered {o : World} (others : ∀ c ∈ o, c.id ∉ world.ids) {s t u : State} (start : Joins world new o s t)
-    (h : After [] world o t u) : Covered u
-```
-
-`Joins world new o s t` says that deploying the contracts `new` of `world` in state `s` leads to `t`. `After held world o t u` says that the
-chain can get from `t` to `u`, where `held` are the contracts that don't stack their STX. `Joins.always` proves a property of all these states
-`u` as `ReachedStx.always` does, but you only show that it holds after the deployment of `new`.
-
-Of the contracts that were there before, this assumes only what the VM ensures: their storage has the declared types, and balances add up to
-at most the supply. So take care of three things:
-
-- **A new contract may already have tokens and STX.** Anyone can send some to its address before it is deployed, so a proof can't assume that its
-  balance starts at 0.
-- **`Typed` says nothing of constants that depend on the state.** If your property needs one of an old contract, such as `START#`, the
-  property has to say what it is, and you have to assume that of `s`.
-- **All of `new` is deployed with nothing in between.** If there were calls in between, use `Joins` once for each contract. The first one's
-  `Joins.always` gives what the next one assumes of it.
-
-### Rules about change over time
-
-A rule compares a state `s` with any later one `t`: once frozen, always frozen, or a count that never goes down. Write it as `R s t`, and
-`After.rule` proves it from three things: it holds if nothing has happened, every public function keeps it, and so does time passing.
-[`Examples/Settings.lean`](../Examples/Settings.lean) shows three:
-
-```lean
-/-- Once frozen, it stays so, and the fee stays the same. -/
-def Frozen (s t : State) : Prop := frozen s = true → frozen t = true ∧ fee t = fee s
-
-theorem once_frozen (typed : world.Typed s) (balanced : Balanced s) (h : After [] world o s t) : Frozen s t
-```
-
-`clar_about`, `clar_leaves` and `clar_later` take the rule, and in brackets the other definitions that it uses.
-
-- **"Not without notice" also has to say what is waiting.** That the fee is the same isn't enough to go on from one call to the next: the rule
-  also says that whatever was asked for meanwhile comes after the notice. See `Notice` in the example.
-- **If a rule needs something to be true at the start, make it a condition on `s`**, and show in the rule that it stays so. The
-  [hBTC project](../hbtc/Hermetica/Notice.lean) does this for a waiting time of at least a day.
-- **It says what can't happen**, not what can: "the owner can always unfreeze it" isn't such a rule.
-
-### What only some accounts can do
-
-"Nobody but a listed minter can create coins" isn't true of a chain with any other contracts: a listed one may let everyone in. What a check of
-`contract-caller` does give is a rule about the transactions in which none of the listed ones takes part. `transact_without` proves it, for a list
-`out` of accounts and contracts. [`Examples/Mint.lean`](../Examples/Mint.lean) shows it:
-
-```lean
-theorem only_listed {known : List Principal} {o : World} {s : State} (typed : world.Typed s) (boss : owner s ∈ known) (listed : ∀ p, Listed s p → p ∈ known)
-    (apart : ∀ c ∈ world ++ o, c.id ∉ known) {sender : Principal} (other : sender ∉ known) (d : Nat) (p : Principal) (f : String) (args : List Value) :
-    ((transact (world ++ o) d sender p f args s).result s).2.supply gold "gold" ≤ s.supply gold "gold"
-```
-
-- **Each step may assume that its caller isn't in `out`.** `StepsWithout.of` gives you that for every function that you run, and `clar_keep` does the rest.
-- **`apart` leaves the contracts in `out` out of this transaction**: any call to one of them fails, as if it weren't deployed. So the rule says
-  nothing about a transaction that calls one, even if that call changes nothing.
-- **The property has to say that `out` stays complete.** Here it also says that the owner and everyone on the list are in `known`.
-
-`deploy_without` says the same of deploying another contract, which can call yours.
-
-## Use a standard token
-
-`Sip010 world token depth` says that a token's `transfer` moves exactly the given amount or changes nothing, that its balance and supply
-are what they should be, and that its other read-only functions return values of the right types.
-[`Examples/Coin.lean`](../Examples/Coin.lean) proves it for a small token in a few lines, and the
-[hBTC project](../hbtc/Hermetica/Tokens.lean) for sBTC and hBTC.
-
-A contract that uses the token then needs only that, and not the token's code. After `clar_stop "coin.transfer"` the run stops at each
-transfer, and `transferred` gives the ways it can have ended:
-
-```lean
-generalize hx : callN world _ _ _ _ "transfer" _ _ = x
-rcases token_correct.transferred (memo := none) trivial hx with ⟨t, rfl, -, m⟩ | ⟨n, rfl⟩ | ⟨e, rfl⟩
-```
-
-Here `m : TokenMoved …` says what moved, and `m.var` and `m.map` that storage is as before. `Sip010` allows a token that refuses every
-transfer. If you need one to succeed, prove `Token.Delivers` too. Read the `Token` that a theorem is about: its field `may` says whose
-coins a call may send, and `needs` what storage has to hold.
-
-## Say what storage holds
-
-A theorem about a function that reads a variable or a map has to say what is there. Without that, the run gets `stuck`, and the goal
-turns into `False`. Assume `world.Typed s`: every variable is set, and everything stored has the type that its contract declares. That
-isn't a restriction. The VM checks each value before it stores it, and so does the model, so the library proves for every contract that
-it holds after deployment (`World.typed_deployed`) and that no call can change it (`World.Typed.call`).
-
-`clar_typed` turns a declared type into the value's parts. This reads the bank's total, where `total s` is the number:
-
-```lean
-theorem read_total {s : State} (h : world.Typed s) : s.var bank "total" = some (.uint (total s)) := by
-  obtain ⟨v, hv, ht⟩ := h.var bank "total" rfl
-  simp only [clar_typed] at ht
-  obtain ⟨n, rfl⟩ := ht
-  simp [total, hv]
-```
-
-`h.map` does the same for a map. An entry can also be missing, so it gives two cases. Then pass those facts to the tactic:
-
-```lean
-  have h1 := read_total h
-  have h2 := read_balance h ctx.sender
-  simp only [clar_find, key] at h1 h2 ⊢
-  rcases h2 with h2 | h2 <;> clar_run [h1, h2]
-```
-
-If you don't need names of your own for the values, `clar_run_typed` does all of this: with `h : world.Typed s` among the assumptions, it gives
-each variable and entry its declared type. The total is then `(s.varOf bank "total").nat`.
-
-The fields of a tuple are in alphabetical order.
-
-## What a statement leaves open
-
-- **`Sat` doesn't say that a call succeeds.** It allows an abort. State the result, as `can_withdraw` does, if you need one.
-- **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`.** The source checks (`changesOnly`, `staysWithin`,
-  `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
-  can pass `closedWorld := true`; the result is then only about callees in the world.
-- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at a field of a map's entry, or one more
-  than five calls deep. Run such a function instead.
-- **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
-  the next one twice took 3 seconds, and 22 took 38.
-
-## Checking the model against your contracts
-
-A proof is only as good as the model, so replay your own contracts too. This runs from a clone of this repository, with your
-project in a folder of it, as [`hbtc/`](../hbtc/README.md) is:
-
-1. Write a recording script like [`harness/examples.mjs`](../harness/examples.mjs): deploy your contracts, name the functions
-   whose every branch should be reached, and make calls.
-2. Record and replay it as [`hbtc/scripts/compare.sh`](../hbtc/scripts/compare.sh) does.

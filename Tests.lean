@@ -751,6 +751,26 @@ example (c : Ctx) (s : State) (n : Nat) : (evalOp c .gt [.uint n, .uint 0] s).Sa
   clar_run
   rfl
 
+/-! ## Runs that the model can't follow -/
+
+-- a rule about a whole chain holds for these, whatever it says, so a proof has to say that it met one
+/--
+warning: the model can't follow one way through this function, `replace-at?` with an item unlike those in the list, so nothing is shown for it, and the VM may go on there. See "What a statement leaves open" in docs/guide.md
+-/
+#guard_msgs in
+example : (Out.stuck (.noAnswer "`replace-at?` with an item unlike those in the list") : Out Value).Then fun _ => False := by clar_auto
+
+#guard evalPure .replaceAt [.list [.none], .uint 0, .some (.uint 1)] matches .noAnswer _
+
+-- a value of the wrong kind is none that the VM would go on with
+#guard_msgs in
+example : (Out.stuck (.illTyped "built-in arguments") : Out Value).Then fun _ => False := by clar_auto
+
+-- only theorems have proofs to check
+def notProved : Prop := 1 = 2
+/-- error: Tests.notProved isn't a theorem, so nothing is proved -/
+#guard_msgs in check_axioms notProved
+
 /-! ## Transactions in which some take no part
 
 `only_listed` assumes that nobody on the list takes part. Here a listed contract does, and lets anyone create coins through it. -/

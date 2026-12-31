@@ -8,14 +8,9 @@ Tests try some inputs. A proof covers all of them: every amount, every caller, a
 `.clar` files, unchanged, in a model of Clarity written in Lean, and lets you prove what they can and can't do. If a change to a
 contract breaks a proved property, the build fails.
 
-- **Parser and interpreter** for Clarity 1 to 7, with every built-in function.
-- **Answers without writing proofs**: `clarity check Clarinet.toml` says who can call each public function of your project,
-  whose money it can move and what it can change, and [where to look first](docs/guide.md#look-at-your-contracts-first).
-- **Three experimental commands**, also without writing proofs: `clarity explore` lists [every way a function can
-  end](docs/guide.md#see-every-way-a-function-can-end), `clarity post-conditions` [suggests
-  post-conditions](docs/guide.md#suggest-post-conditions), and `clarity prove` tries to [prove or break a property written in
-  Clarity](docs/guide.md#try-to-prove-a-property-without-lean). These programs are tested, not proven, but Lean can
-  [check what `clarity prove` proves](docs/guide.md#have-lean-check-the-answer).
+- **A model of Clarity** 1 to 7: a parser and an interpreter with every built-in function.
+- **Theorems for a whole chain**: what stays true after any calls by anyone, in any order, next to contracts that nobody has read, and what
+  can never change back.
 - **Proof tactics** that run a contract on unknown inputs and split on every way it can end.
 - **Tested against the official VM.** Thousands of calls, to hand-written and to randomly generated contracts, are recorded with the
   Clarinet SDK, replayed in Lean, and must match.
@@ -45,29 +40,39 @@ theorem can_withdraw {s : State} (h : Solvent s) (hb : Balanced s) (user : Princ
 theorem, `always_solvent`, shows that a solvent bank stays solvent after any calls by any user or other contract, in any order.
 [`Examples/Bank.lean`](Examples/Bank.lean) proves both in about 250 lines.
 
-| More examples | What is proved |
+## What you can prove
+
+| Kind of property | Example |
 | --- | --- |
-| [Market](Examples/Market.lean) | A buyer pays the seller the listed price in the same call, and every item for sale is there to be sold |
-| [Coin](Examples/Coin.lean) | A token meets the library's specification of a correct standard token (SIP-010), which the bank's proofs then use |
-| [Split](Examples/Split.lean) | Paying two people through a contract never takes the bank's coins, unless the bank itself calls it |
-| [Vault](Examples/Vault.lean) | A vault always holds at least the total that it has recorded for its users, whatever anyone and any other contract calls |
-| [New bank](Examples/NewBank.lean) | The bank always holds its total, also if the coin was in use for years before the bank was deployed |
-| [Settings](Examples/Settings.lean) | Once frozen, a fee never changes again, and before that never without a day's notice, whatever anyone calls |
-| [Mint](Examples/Mint.lean) | Nobody can create coins of a token unless its owner or someone on its list of minters takes part, whatever other contracts there are |
-| [Owned](Examples/Owned.lean) | Only the owner can change a setting, in two lines of proof |
-| [hBTC](hbtc/README.md) | Seventeen properties of the live Hermetica Bitcoin vault of nine contracts, such as: its funds cover every funded claim, under stated assumptions |
+| What a call does, and that it can't fail | [Bank](Examples/Bank.lean): withdrawing pays exactly what was asked. [Market](Examples/Market.lean): a buyer pays the listed price and gets the item in the same call |
+| What always holds, whatever anyone and any other contract calls | [Vault](Examples/Vault.lean): it holds at least the total that it has recorded for its users |
+| The same, for a contract that joins others already in use | [New bank](Examples/NewBank.lean): also true if the coin was in use for years before the bank was deployed |
+| What never changes back, or not without notice | [Settings](Examples/Settings.lean): once frozen, a fee never changes again, and before that only 144 Bitcoin blocks after a request |
+| Who can do something | [Owned](Examples/Owned.lean): only the owner can change a setting, in two lines of proof. [Mint](Examples/Mint.lean): nobody can create coins unless the owner or a listed minter takes part |
+| That a token is a correct standard token (SIP-010) | [Coin](Examples/Coin.lean), which the bank's proofs then use |
+| What a function can't touch | [Split](Examples/Split.lean): paying two people through a contract never takes the bank's coins, unless the bank itself calls it |
 
-## Get started
+[hBTC](hbtc/README.md) is the large example: seventeen properties of the live Hermetica Bitcoin vault of nine contracts, such as that its funds
+cover every funded claim, under stated assumptions.
 
-On Mac or Linux, in the folder of a Clarinet project:
+To write your own, [install Lean](https://lean-lang.org/install/) and follow the [guide](docs/guide.md#set-up). To check this repository's
+proofs, with Docker and Python 3, clone it and run `scripts/check.sh`.
+
+## Without writing Lean
+
+The program `clarity` answers questions about a Clarinet project. On Mac or Linux, in the project's folder:
 
 ```bash
 curl -fsSL "https://github.com/jakob-btc/lean-clarity/releases/latest/download/clarity-$(uname -s)-$(uname -m).tar.gz" | tar xz clarity
 ./clarity check Clarinet.toml
 ```
 
-There is also a [GitHub Action](docs/guide.md#install). To write proofs, [install Lean](https://lean-lang.org/install/) and follow the
-[guide](docs/guide.md). To check this repository's own proofs, with Docker and Python 3, clone it and run `scripts/check.sh`.
+`clarity check` says who can call each public function, whose money it can move and what it can change, and [where to look
+first](docs/guide.md#look-at-your-contracts-first). Three more commands are experimental: [`prove`](docs/guide.md#try-to-prove-a-property-without-lean)
+tries to prove or break a property written in Clarity, and Lean can [check its proofs](docs/guide.md#have-lean-check-the-answer),
+[`explore`](docs/guide.md#see-every-way-a-function-can-end) lists every way a function can end, and
+[`post-conditions`](docs/guide.md#suggest-post-conditions) suggests post-conditions. These programs are tested, not proven. There is also a
+[GitHub Action](docs/guide.md#install).
 
 ## Documentation
 
