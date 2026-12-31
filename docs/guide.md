@@ -297,6 +297,7 @@ see that nothing happens.
 ```toml
 name = "my-proofs"
 defaultTargets = ["Proofs"]
+moreLeanArgs = ["-M6000"] # stop with a message at 6 GB of memory, when a proof runs away
 
 [[require]]
 name = "lean-clarity"
@@ -339,6 +340,7 @@ the declared types aborts, and so does storing such a value. Use `world.Typed s`
 | State what a call does | `(callN …).Sat fun result state' => …`. An abort is allowed; running into something the model has no answer for is not |
 | Turn that into "succeeded or changed nothing" | `Out.Sat.result` |
 | Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
+| Get a run going again that stops at an operation | Say what type the value there has, for instance with `h : s.var contract "name" = some (.uint n)`, and use `clar_run [h]`. Without that, every operation would be possible |
 | Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
 | Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append` in [`Clarity/Always.lean`](../Clarity/Always.lean) |
 | Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
