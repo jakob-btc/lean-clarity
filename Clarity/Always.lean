@@ -17,10 +17,14 @@ has recorded. Others can only raise that balance: STX leaves an account only whe
 
 `Reached` starts with nothing stored for any contract of `w`. If some of them were on the chain before the others, `Joins` is the deployment of the
 new ones, `After` is what comes after it, and `Joins.always` does what `ReachedStx.always` does. `After.rule` compares a state with any later one.
+
+**A run for which the model has no answer (`stuck`) counts as one that changes nothing**, although the VM may go on. `clar_keep` warns where this
+happens in a function of `w`.
 -/
 namespace Clarity
 
-/-- If the run goes on, `P` holds of the state it leaves. After an abort nothing goes on, and the transaction changes nothing. -/
+/-- If the run goes on, `P` holds of the state it leaves. After an abort nothing goes on, and the transaction changes nothing. Of a run for
+which the model has no answer (`stuck`), this says nothing. -/
 def Out.Then {α : Type} (P : State → Prop) : Out α → Prop
   | .ok _ s | .ret _ s => P s
   | .abort _ _ | .stuck _ => True
@@ -833,7 +837,7 @@ theorem Reached.toStx {w o : World} {s : State} (h : Reached w o s) : ReachedStx
 
 Of the rest, this only takes what the VM ensures: its storage has the declared types, and balances add up to at most the supply. Anything else may
 have happened to it. `new` may already have some of its tokens, as anyone can send them to an address without a contract. All of `new` is
-deployed with nothing in between. If there were calls in between, use this once for each contract. -/
+deployed with nothing in between. If there were calls or blocks in between, use this once for each contract. -/
 structure Joins (w new o : World) (s t : State) : Prop where
   before : (w.without new).Typed s
   fresh : Blank new s
@@ -922,23 +926,23 @@ theorem deploy_always {w : World} {cells : List Cell} {held : List Principal} {I
     (deploy (w ++ o) d c s).Then (Holds w I) :=
   deploy_withoutStx hI hn (fun p h _ => hw p h) (fun h p _ => ha h p) hq step.without o (fun _ _ => List.not_mem_nil) d hc hs List.not_mem_nil List.not_mem_nil h
 
-/-- **What a transaction can't do if none of `out` takes part in it**: none of these contracts exists for it, and someone else signs it. `out` can
-depend on the state, such as all accounts that a list in storage names. -/
+/-- **What a transaction can't do if none of `out` takes part in it**: none of these contracts exists for it, and someone else signs it. Each step
+may assume that neither its caller nor `tx-sender` is one of them. `out` can depend on the state, such as all accounts that a list in storage names. -/
 theorem transact_without {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {out : List Principal} (hI : About w cells I) {quiet : List Fn}
-    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (fun _ => True) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
+    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (· ∉ out) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
     {sender : Principal} (hs : sender ∉ out) (d : Nat) (p : Principal) (f : String) (args : List Value) {s : State} (h : Holds w I s) :
     Holds w I ((transact (w ++ o) d sender p f args s).result s).2 := by
   refine Out.Then.result ?_ h
   unfold transact; split
-  · exact callN_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ _ => trivial) (fun _ _ _ => trivial) hq step o apart d _ _ _ _ _ _ (.inl rfl) hs trivial h
+  · exact callN_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ h => h) (fun _ _ h => h) hq step o apart d _ _ _ _ _ _ (.inl rfl) hs hs h
   · trivial
 
 /-- As `transact_without`, for the deployment of another contract, which can call `w`. -/
 theorem deploy_without {w : World} {cells : List Cell} {I : State → Prop} {depth : Nat} {out : List Principal} (hI : About w cells I) {quiet : List Fn}
-    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (fun _ => True) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
+    (hq : allQuiet w cells true quiet = true) (step : StepsWithout out w depth (· ∉ out) I quiet) {o : World} (apart : ∀ c ∈ w ++ o, c.id ∉ out)
     {c : Contract} (hc : c.id ∉ w.ids) (hs : .standard (principalCode c.id) ∉ w.ids) (ho : c.id ∉ out) (hb : .standard (principalCode c.id) ∉ out)
     (d : Nat) {s : State} (h : Holds w I s) : (deploy (w ++ o) d c s).Then (Holds w I) :=
-  deploy_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ _ => trivial) (fun _ _ _ => trivial) hq step o apart d hc hs ho hb h
+  deploy_withoutStx hI.toStx (fun _ _ => List.not_mem_nil) (fun _ _ h => h) (fun _ _ h => h) hq step o apart d hc hs ho hb h
 
 /-- **What holds now, holds from now on.** How the contracts got here doesn't matter. -/
 theorem After.always {w : World} {cells : List Cell} {held : List Principal} {I : State → Prop} {depth : Nat} {who : Principal → Prop}

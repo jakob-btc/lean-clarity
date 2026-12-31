@@ -28,7 +28,7 @@ theorem about (known : List Principal) (most : Nat) : About world [.var gold "ow
     simp only [Capped, Listed, owner, h.varOf (c := gold) (n := "owner") (by simp), h.hasMap (c := gold) (n := "minters") (by simp), h.mapOf (c := gold) (n := "minters") (by simp), h.supply _ _ (.tail _ (.tail _ (.head _)))]
     exact hs
 
-theorem steps (known : List Principal) (most : Nat) : StepsWithout known world 12 (fun _ => True) (Capped known most) [] := by
+theorem steps (known : List Principal) (most : Nat) : StepsWithout known world 12 (· ∉ known) (Capped known most) [] := by
   refine .of [(gold, "set-minter"), (gold, "mint"), (gold, "mint-and-tell")] (by decide +kernel) fun o D apart keep f hf ctx args s who _ hs => ?_
   have typed := hs.typed; have holds := hs.holds
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hf
@@ -45,5 +45,15 @@ theorem only_listed {known : List Principal} {o : World} {s : State} (typed : wo
     ((transact (world ++ o) d sender p f args s).result s).2.supply gold "gold" ≤ s.supply gold "gold" :=
   (transact_without (about known _) rfl (steps known _) apart other d p f args ⟨typed, boss, listed, Nat.le_refl _⟩).holds.2.2
 
+/-- The same for deploying another contract, whose top-level code can call this one. -/
+theorem only_listed_deploy {known : List Principal} {o : World} {s t : State} (typed : world.Typed s) (boss : owner s ∈ known)
+    (listed : ∀ p, Listed s p → p ∈ known) (apart : ∀ c ∈ world ++ o, c.id ∉ known) {c : Contract} (new : c.id ∉ world.ids ∧ c.id ∉ known)
+    (other : .standard (principalCode c.id) ∉ world.ids ∧ .standard (principalCode c.id) ∉ known) (d : Nat)
+    (run : deploy (world ++ o) d c s = .ok () t) : t.supply gold "gold" ≤ s.supply gold "gold" := by
+  have := deploy_without (about known _) rfl (steps known _) apart new.1 other.1 new.2 other.2 d ⟨typed, boss, listed, Nat.le_refl _⟩
+  rw [run] at this
+  exact this.holds.2.2
+
 check_axioms only_listed
+check_axioms only_listed_deploy
 end Examples.Mint

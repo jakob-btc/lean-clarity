@@ -47,7 +47,7 @@ theorem, `always_solvent`, shows that a solvent bank stays solvent after any cal
 | What a call does, and that it can't fail | [Bank](Examples/Bank.lean): withdrawing pays exactly what was asked. [Market](Examples/Market.lean): a buyer pays the listed price and gets the item in the same call |
 | What always holds, whatever anyone and any other contract calls | [Vault](Examples/Vault.lean): it holds at least the total that it has recorded for its users |
 | The same, for a contract that joins others already in use | [New bank](Examples/NewBank.lean): also true if the coin was in use for years before the bank was deployed |
-| What never changes back, or not without notice | [Settings](Examples/Settings.lean): once frozen, a fee never changes again, and before that never without a day's notice |
+| What never changes back, or not without notice | [Settings](Examples/Settings.lean): once frozen, a fee never changes again, and before that only 144 Bitcoin blocks after a request |
 | Who can do something | [Owned](Examples/Owned.lean): only the owner can change a setting, in two lines of proof. [Mint](Examples/Mint.lean): nobody can create coins unless the owner or a listed minter takes part |
 | That a token is a correct standard token (SIP-010) | [Coin](Examples/Coin.lean), which the bank's proofs then use |
 | What a function can't touch | [Split](Examples/Split.lean): paying two people through a contract never takes the bank's coins, unless the bank itself calls it |

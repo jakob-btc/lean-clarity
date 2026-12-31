@@ -4,7 +4,8 @@
 
 Every function and keyword of Clarity 1 to 7, as mainnet runs them now (epoch 4.1), except for the differences at the end of this
 page. Where the model has no answer, the parser refuses the contract or the run stops with `stuck`, which no theorem in the `Sat` form
-allows. So a gap can't make such a theorem true by accident.
+allows. So a gap can't make such a theorem true by accident. Theorems about a whole chain, such as `Reached.always`, do pass over such a run: see [what a
+statement leaves open](guide.md#what-a-statement-leaves-open).
 
 Load only contracts that the VM accepts, such as deployed ones. The loader isn't a type checker, and doesn't report most mistakes. It
 does refuse contracts that would run differently here. Two cases can surprise, because the VM accepts them: tuples with different

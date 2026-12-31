@@ -923,7 +923,7 @@ def testAnswer (s : Setting) (q : Property) (all : List Part) (done : List Part)
   if !q.sums.isEmpty || q.noSum.isSome then return (.open_ "the test itself, since only an invariant- can use a sum-of-" [], done)
   if n > 0 && !anyCall c then return (.open_ "the test itself, which needs (define-private (any-call) true)" [], done)
   if asksAs q.fn.body then return (.open_ "the test itself, which may not use any-call in as-contract or restrict-assets?" [], done)
-  if anyCall c && (n > 1 || bodies.any fun (p, f, fd) => p = q.self && f ≠ q.called && asks fd.body > 0) then return (.open_ "the test itself, which may use any-call only once and not in another function" [], done)
+  if n > 1 || (bodies.any fun (p, f, fd) => (p, f) ≠ (q.self, q.called) && asks fd.body > 0) then return (.open_ "the test itself, which may use any-call only once and not in another function" [], done)
   let cells := (bodies.flatMap fun (p, _, fd) => touches p fd.body).eraseDups
   -- a contract that isn't here may look at anything
   let far := bodies.any fun (p, _, fd) => callsTrait fd.body || (fd.body.calls s.w p).any fun (q, f) => (s.w.find q f).isNone

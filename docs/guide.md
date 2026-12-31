@@ -158,7 +158,7 @@ at most the supply. So take care of three things:
   balance starts at 0.
 - **`Typed` says nothing of constants that depend on the state.** If your property needs one of an old contract, such as `START#`, the
   property has to say what it is, and you have to assume that of `s`.
-- **All of `new` is deployed with nothing in between.** If there were calls in between, use `Joins` once for each contract. The first one's
+- **All of `new` is deployed with nothing in between.** If there were calls or blocks in between, use `Joins` once for each contract. The first one's
   `Joins.always` gives what the next one assumes of it.
 
 ### Rules about change over time
@@ -180,12 +180,15 @@ theorem once_frozen (typed : world.Typed s) (balanced : Balanced s) (h : After [
   also says that whatever was asked for meanwhile comes after the notice. See `Notice` in the example.
 - **If a rule needs something to be true at the start, make it a condition on `s`**, and show in the rule that it stays so. The
   [hBTC project](../hbtc/Hermetica/Notice.lean) does this for a waiting time of at least a day.
+- **A notice that something changes isn't a notice of what it becomes.** The example's rule says that a fee can only change 144 blocks after some
+  request. That it is the fee that was asked for holds there because each request starts the wait again. If a waiting request could be
+  changed, the same rule would still hold, so add to it that what is waiting stays the same.
 - **It says what can't happen**, not what can: "the owner can always unfreeze it" isn't such a rule.
 
 ### What only some accounts can do
 
 "Nobody but a listed minter can create coins" isn't true of a chain with any other contracts: a listed one may let everyone in. What a check of
-`contract-caller` does give is a rule about the transactions in which none of the listed ones takes part. `transact_without` proves it, for a list
+`contract-caller` or `tx-sender` does give is a rule about the transactions in which none of the listed ones takes part. `transact_without` proves it, for a list
 `out` of accounts and contracts. [`Examples/Mint.lean`](../Examples/Mint.lean) shows it:
 
 ```lean
@@ -194,12 +197,12 @@ theorem only_listed {known : List Principal} {o : World} {s : State} (typed : wo
     ((transact (world ++ o) d sender p f args s).result s).2.supply gold "gold" ≤ s.supply gold "gold"
 ```
 
-- **Each step may assume that its caller isn't in `out`.** `StepsWithout.of` gives you that for every function that you run, and `clar_keep` does the rest.
+- **Each step may assume that neither its caller nor `tx-sender` is in `out`.** `StepsWithout.of` gives you that for every function that you run, and `clar_keep` does the rest.
 - **`apart` leaves the contracts in `out` out of this transaction**: any call to one of them fails, as if it weren't deployed. So the rule says
-  nothing about a transaction that calls one, even if that call changes nothing.
+  nothing about a transaction that calls one, even if that call changes nothing. The same goes for a contract of your own that is on the list.
 - **The property has to say that `out` stays complete.** Here it also says that the owner and everyone on the list are in `known`.
 
-`deploy_without` says the same of deploying another contract, which can call yours.
+This is about calls. `deploy_without` says the same of deploying another contract, which can call yours: see `only_listed_deploy`.
 
 ## Use a standard token
 
@@ -254,7 +257,11 @@ The fields of a tuple are in alphabetical order.
 ## What a statement leaves open
 
 - **`Sat` doesn't say that a call succeeds.** It allows an abort. State the result, as `can_withdraw` does, if you need one.
-- **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`.** The source checks (`changesOnly`, `staysWithin`,
+- **Rules about a whole chain say nothing about a call that the model can't follow.** `Reached`, `Joins`, `After` and `transact_without` take a
+  run that gets `stuck` as one that changes nothing, although the VM may go on. That takes one of the few things for which [the model has no
+  answer](model.md#known-differences-from-the-vm), such as some uses of `replace-at?`. `clar_keep` warns if it meets one in your contracts, and
+  `lake build --wfail` then fails. To be sure of a function, prove a theorem with `Sat` about it, which can't hold if a run gets `stuck`.
+- **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`,** either. The source checks (`changesOnly`, `staysWithin`,
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
 - **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at a field of a map's entry, or one more
@@ -505,6 +512,8 @@ lake exe clarity prove --proof proofs Clarinet.toml
 Then you no longer have to trust `clarity prove`, only Lean, [the model](model.md) and what the theorem says. `proofs/Proof.lean` ends with one
 theorem for each property: in every state that the chain can get to from the deployment on, whatever other contracts there are, a call of
 the property returns `true`. Here, the contracts are deployed one after the other, in the order of the list `world`, with nothing in between.
+So it doesn't cover a token that was in use before your contract was deployed. For that, there is only what `clarity prove` says, or a proof with
+[`Joins`](#contracts-that-join-others-already-on-the-chain).
 Next to the proof are the contracts that it is about, together with their properties. The folder must be a new one, or one from an earlier run,
 whose files are replaced.
 
@@ -513,7 +522,8 @@ where it matters what has changed in the middle of a call to another contract. O
 confirmation, and so can one that takes more than 6 GB of memory. Properties about sums aren't written for Lean yet.
 
 For a [property about calls](#properties-about-calls), the theorem says that the test passes in each of these states: it returns no error, and its
-own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any call of the project's contracts in its place.
+own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any one call of the
+project's contracts in its place, by whoever runs the test.
 [`Clarity/Test.lean`](../Clarity/Test.lean) defines what running a test means.
 
 With `--json`, each proved property has `"lean": true` if Lean confirmed it, and `false` if not, or if you didn't ask.
@@ -555,5 +565,11 @@ see that nothing happens.
 - An abort in a public function that the test calls ends the test, and is no failure: the VM undoes that call. An abort in the test's own code
   is one. If it can only come from a number that is too large, the answer names it: "proved, unless a number in the test is too large". With `--json`
   that is `proved-unless`. To rule such numbers out, return `(ok false)` for them.
+- **So a test can't show that a call succeeds.** `(ok (asserts! (is-ok (withdraw)) (err u1)))` is also proved if `withdraw` always aborts, and a test
+  that always returns `(ok false)` is proved, too. Use a Lean theorem for that, as `can_withdraw` in [`Examples/Bank.lean`](../Examples/Bank.lean).
+- **`any-call` is one call, not a transaction.** Another contract can call yours several times in one transaction, so "at most 5 per call" isn't "at
+  most 5 per transaction".
+- **Put a test beside the contract whose functions it calls.** In a `contract-call?`, `contract-caller` is the contract with the test, not whoever
+  runs it. So a test elsewhere that `set-fee` always fails says nothing about users who call `set-fee` themselves.
 - A test with a loop in its own code can't be proved.
 - To break a test, `clarity prove` only tries the functions of its own contract as `any-call`, and only accounts run it.

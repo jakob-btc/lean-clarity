@@ -332,6 +332,7 @@ def confirm (dir : String) (world : World) (texts : List (Principal × Nat × St
     if code.isNone then lean.kill; discard lean.wait; return .error "it took more than ten minutes"
     let output ← IO.ofExcept output.get
     IO.FS.writeFile s!"{dir}/lean.txt" output
+    if (output.splitOn "the model can't follow one way through").length > 1 then return .error s!"see {dir}/lean.txt"
     if code = some 0 then return .ok (all.filter (Write.accepts output ·.2) |>.map (·.1))
     let bad := Write.faults proof output
     -- if it can't be told which property is at fault, the tests may still pass without any
@@ -435,6 +436,8 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   if let some (.error e) := checked then IO.eprintln s!"Lean confirms none of them: {e}"
   if !o.json && (proved.any (!confirmed ·) || told.any (·.2 matches .unless _)) then
     IO.println s!"{if checked.isSome && proved.any confirmed then "The others are proved" else "Proved"} by a program that isn't itself proven, for what docs/model.md takes for granted."
+  if !o.json && proved.any (·.isTest) then
+    IO.println "A test is proved if it can't fail. A run in which a call aborts, or that returns (ok false), doesn't count, so a test can't show that a call succeeds."
   for (q, _) in wrong do IO.eprintln s!"{q.name} was proved, and is broken: this is a fault in clarity prove"
   let code : UInt8 := if !wrong.isEmpty then 3 else if failed || !broken.isEmpty || checked matches some (.error _) then 1 else 0
   -- some may still be looking

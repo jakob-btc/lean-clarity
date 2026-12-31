@@ -240,6 +240,17 @@ simproc_decl runYes (Out.Yes _) := fun e => do
   if r.expr.isAppOfArity ``ite 5 then return .visit (← done ``Out.yes_ite args[1:].toArray)
   return .done { expr := mkApp e.getAppFn r.expr, proof? }
 
+/-- Where a run is `stuck` and the VM changes nothing either, or where it can't get to in a contract that the VM accepts. -/
+def noGap : List String := ["no such function", "private function", "argument count", "public function result", "passed", "the call aborts, which ends the test"]
+
+/-- `Out.Then` says nothing about a run for which the model has no answer. That has to be said once. -/
+def warnGap (why : Lean.Expr) : MetaM Unit := do
+  let_expr Stuck.illTyped what := why.consumeMData | return
+  if let some what := string? what then if noGap.contains what then return
+  let said := MessageData.tagged `clarity.gap m!"the model can't follow one way through this function ({what}), so nothing is shown for it, and the VM may go on there. \
+    See \"What a statement leaves open\" in docs/guide.md"
+  unless (← getThe Core.State).messages.toList.any (·.data.hasTag (· == `clarity.gap)) do logWarning said
+
 /-- `x.Then P`: run `x` up to the next open condition. -/
 simproc_decl runThen (Out.Then _ _) := fun e => do
   let e := (← instantiateMVars e).consumeMData
@@ -249,7 +260,7 @@ simproc_decl runThen (Out.Then _ _) := fun e => do
   let args := r.expr.getAppArgs
   for (c, thm) in [(``Out.ok, ``Out.then_ok), (``Out.ret, ``Out.then_ret), (``Out.abort, ``Out.then_abort), (``Out.stuck, ``Out.then_stuck)] do
     if r.expr.isAppOf c then
-      if c == ``Out.stuck then trace[clarity.stuck] "the model has no answer: {args[1]!}"
+      if c == ``Out.stuck then warnGap args[1]!
       let step ← mkAppOptM thm (#[some α, some P] ++ args[1:].toArray.map some)
       let rhs := if c == ``Out.stuck || c == ``Out.abort then mkConst ``True else (mkApp P args[2]!).headBeta
       return .done { expr := rhs, proof? := ← match proof? with
