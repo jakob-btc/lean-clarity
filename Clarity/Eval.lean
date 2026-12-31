@@ -74,7 +74,12 @@ structure Ctx where
   self : Principal
 
 inductive Stuck where
-  | depth | illTyped (what : String)
+  /-- Calls go deeper than allowed for. -/
+  | depth
+  /-- The types are wrong, which the VM's type checker rules out, or something isn't there, for which the VM aborts. -/
+  | illTyped (what : String)
+  /-- The VM has an answer here, and the model doesn't know which. -/
+  | noAnswer (what : String)
 deriving Repr, DecidableEq
 
 inductive Out (α : Type) where
@@ -258,6 +263,7 @@ def evalOp (ctx : Ctx) (o : Op) (args : List Value) (s : State) : Out Value :=
     | .value v => .ok v s
     | .error e => .abort e s
     | .illTyped => .stuck (.illTyped "built-in arguments")
+    | .noAnswer what => .stuck (.noAnswer what)
   | .add, .uint a :: r => arith .add a r s
   | .sub, .uint a :: b :: r => arith .sub a (b :: r) s
   | .mul, .uint a :: r => arith .mul a r s

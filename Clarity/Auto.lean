@@ -240,20 +240,14 @@ simproc_decl runYes (Out.Yes _) := fun e => do
   if r.expr.isAppOfArity ``ite 5 then return .visit (← done ``Out.yes_ite args[1:].toArray)
   return .done { expr := mkApp e.getAppFn r.expr, proof? }
 
-/-- Where a run is `stuck` and the VM changes nothing either, or where it can't get to. In the second line, a value is of the wrong kind. The VM
-checks the types of all contracts, but here another one may claim a trait with `impl-trait` and return something else. -/
-def noGap : List String := ["no such function", "private function", "argument count", "public function result", "passed", "the call aborts, which ends the test",
-  "try!", "unwrap!", "unwrap-err!", "match", "condition", "arithmetic on a non-uint", "arithmetic on a non-int"]
-
-/-- `Out.Then` says nothing about a run for which the model has no answer. That has to be said once. -/
+/-- `Out.Then` says nothing about a run for which the model has no answer. If the VM has one, that has to be said once for each reason. -/
 def warnGap (why : Lean.Expr) : MetaM Unit := do
-  let_expr Stuck.illTyped what := why.consumeMData | return
-  if let some what := string? what then
-    -- the last is so only if a contract is missing. The one with the trait has to be on the chain, and a call to one that isn't there aborts
-    if noGap.contains what || what.startsWith "a call through a trait needs the contract called" then return
-  let said := MessageData.tagged `clarity.gap m!"the model can't follow one way through this function ({what}), so nothing is shown for it, and the VM may go on there. \
-    See \"What a statement leaves open\" in docs/guide.md"
-  unless (← getThe Core.State).messages.toList.any (·.data.hasTag (· == `clarity.gap)) do logWarning said
+  let_expr Stuck.noAnswer what := why.consumeMData | return
+  let some what := string? what | return
+  let tag := Name.str `clarity.gap what
+  unless (← getThe Core.State).messages.toList.any (·.data.hasTag (· == tag)) do
+    logWarning <| .tagged tag m!"the model can't follow one way through this function, {what}, so nothing is shown for it, and the VM may go on there. \
+      See \"What a statement leaves open\" in docs/guide.md"
 
 /-- `x.Then P`: run `x` up to the next open condition. -/
 simproc_decl runThen (Out.Then _ _) := fun e => do

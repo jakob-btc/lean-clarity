@@ -261,7 +261,8 @@ The fields of a tuple are in alphabetical order.
 - **Rules about a whole chain say nothing about a call that the model can't follow.** `Reached`, `Joins`, `After` and `transact_without` take a
   run that gets `stuck` as one that changes nothing, although the VM may go on. That takes one of the few things for which [the model has no
   answer](model.md#known-differences-from-the-vm), such as some uses of `replace-at?`. `clar_keep` warns if it meets one in your contracts, and
-  `lake build --wfail` then fails. To be sure of a function, prove a theorem with `Sat` about it, which can't hold if a run gets `stuck`.
+  `lake build --wfail` then fails. To be sure of a function, prove a theorem with `Sat` about it, which can't hold if a run gets `stuck`. For
+  that, all contracts that it calls have to be known.
 - **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`,** either. The source checks (`changesOnly`, `staysWithin`,
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
   can pass `closedWorld := true`; the result is then only about callees in the world.
