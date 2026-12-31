@@ -38,6 +38,7 @@ The number after `version` in `clarity_contract` is the Clarity version that the
 
 **From 0.5 to 0.6:** the chain that `Reached` and `ReachedStx` describe now also has contracts that are deployed later, so an induction on
 one of them has a new case, `deploy`. `clar_run` now stops with a message at a value whose type isn't known.
+`clar_keep` warns where the model can't follow a function, and `check_axioms` refuses what isn't a theorem.
 
 **From 0.2 to 0.3:** the model now checks declared types wherever the VM does, so some proofs need changes. A call whose arguments don't have
 the declared types aborts, and so does storing such a value. Use `world.Typed s` for what storage holds, instead of your own definition.
