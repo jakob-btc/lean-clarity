@@ -181,7 +181,11 @@ def runOp (h : Here) (o : Op) (as : List Abs) : M Abs := do
   | .merge, [a, b] => return { from_ := b.from_, rest := (a.from_ ++ a.rest).eraseDups
                                fields := b.fields ++ a.fields.filter fun f => (b.fields.lookup f.1).isNone }
   | .mkList, a :: as => return as.foldl .join a
-  | .get f, [a] => return a.get f
+  | .get f, [a] =>
+    for c in a.from_ do
+      if let .cell (.map p n) := c then
+        modify fun s => if .entry p n ∈ s.keys then { s with keys := add s.keys (.entryField p n f) } else s
+    return a.get f
   | .varGet n, _ => return .of [] [.cell (.var p n)]
   | .mapGet n _, [k] =>
     if k.from_.contains .caller then
@@ -352,7 +356,8 @@ def Findings.matters (a : Findings) : Bool :=
 /-- Did it find a limit on who can call the function, other than an entry in one of the maps `opened`? -/
 def Findings.limited (a : Findings) (opened : List Cell) : Bool :=
   a.never || a.guards.any fun (_, G) => G.keys.all fun
-    | .entry p m | .flag p m => !opened.contains (.map p m)
+    | .entry p m | .flag p m | .entryField p m _ => !opened.contains (.map p m)
+    | .on .. => false
     | _ => true
 
 /-- Maps in which anyone can get an entry, by calling some of these functions: what a user deposited, say. An entry there is no permission.

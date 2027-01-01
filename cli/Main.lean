@@ -161,6 +161,8 @@ def Style.guard (y : Style) : Who × Guard → String
       | .listed p n => s!"is in the list {y.name p n}"
       | .entry p m => s!"has an entry in {y.cell (.map p m)}"
       | .flag p m => s!"is true in {y.cell (.map p m)}"
+      | .entryField p m f => s!"has {f} = true in {y.cell (.map p m)}"
+      | .on p n => s!"finds {y.cell (.var p n)} on"
     let keys := if keys.isEmpty then [] else [s!"{who} {" or ".intercalate keys}"]
     "only if " ++ " or ".intercalate (keys ++ G.checks.map fun (p, f) => s!"{y.name p f} accepts {who}")
 

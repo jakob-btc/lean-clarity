@@ -66,7 +66,7 @@ the declared types aborts, and so does storing such a value. Use `world.Typed s`
 | Run the contract inside a proof | `clar_step` for one pass, `clar_run` to split on every open condition |
 | Get a run going again that stops at an operation | Say what type the value there has, for instance with `h : s.var contract "name" = some (.uint n)`, and use `clar_run [h]`. Without that, every operation would be possible |
 | Use a function's proved specification instead of running it | `clar_stop "contract.fn"`, then `Out.Sat.use` |
-| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append` in [`Clarity/Always.lean`](../Clarity/Always.lean) |
+| Show what a function can't change | `callN_changesOnly (by decide +kernel) ..`, in [`Clarity/Effects.lean`](../Clarity/Effects.lean). On a chain with other contracts that aren't known, `callN_changesOnly_append`. For a function that calls one of these, say a token that its caller names, `contractCall_changesHere`. [More below](#functions-that-call-contracts-nobody-knows) |
 | Extend a fact about some functions to all that call them | `callN_staysWithin (by decide +kernel)`, also in [`Clarity/Effects.lean`](../Clarity/Effects.lean) |
 | Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
 | Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
@@ -123,14 +123,45 @@ and `who := .either` for a function that checks one or the other. With several k
 | `.listed c "admins"` | those in a list that a variable holds |
 | `.entry c "admins"` | those with an entry in a map. The entry may still say `false` |
 | `.flag c "admins"` | those whose entry in a map is `true`, checked with `default-to false` or `(is-eq … (some true))` |
+| `.entryField c "admins" "active"` | those whose entry in a map has `true` in that field, read with `default-to`, `unwrap!` or `unwrap-panic` |
+| `.on c "open"` | everyone, while that variable is `true` |
 | `.address addr!"SP….dao"` | a fixed address. For `(define-constant OWNER tx-sender)`, it is the one that deployed the contract |
 
 The check follows the address through `let`, arguments, private functions and calls to other contracts. It understands `asserts!`,
-`try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you.
+`try!`, `unwrap!`, `if`, `and` and `or`. `clarity check` finds the keys for you, except `.on`.
+
+With several keys, one of them is enough. If a function asks for two things, such as an entry and a switch, prove one theorem for each.
+
+Nothing that isn't known runs before the check, so the same holds next to any other contracts `o`. `contractCall_only_append` says so, for a call in
+`world ++ o`.
 
 If the rule is more than that, and a function checks it and returns an error, prove once which addresses that function refuses
 (`Refuses`). Then use `callN_guarded` if it is given `contract-caller`, or `callN_onlyFor` with `checks` for `tx-sender`. The
 [hBTC project](../hbtc/README.md) checks an access table of 130 functions this way in a few seconds.
+
+## Functions that call contracts nobody knows
+
+A shop that takes any token calls a contract that its buyer names. That contract may do anything, also call the shop back. So what the shop's function
+changes depends on an assumption, and `contractCall_changesHere` makes you write it down. This is from
+[`Examples/Shop.lean`](../Examples/Shop.lean):
+
+```lean
+theorem buy_changes (calm : LeavesAlone world o ["transfer"]) :
+    (contractCall (world ++ o) d sender caller shop "buy" args s).Leaves (SameHere world [.map shop "sales"] s) :=
+  contractCall_changesHere (by decide +kernel) calm ..
+```
+
+- `LeavesAlone world o ["transfer"]` is the assumption: when a contract of `world` calls `transfer` of another contract, the variables, maps and tokens
+  of `world` are the same afterwards. It is about every contract in `o`, in any state. If a single one calls back and changes something, the
+  assumption is false, and the theorem says nothing, not even about a sale that is paid with another token.
+- The list has to name every function that can be called outside `world`. If one is missing, the check fails.
+- `SameHere` is about the contracts of `world`. It says nothing about STX or the storage of others. If your function moves STX itself, the
+  check still asks for `.stx` in the list.
+- If you have the source of every contract in `o`, prove the assumption with `LeavesAlone.of (by decide +kernel)`. The result is then about a
+  chain with only these. A call to another contract has no answer in the model, and the theorem says nothing about it.
+
+If a function calls such a contract before it checks who calls, `onlyFor` can't tell. `contractCall_fails_past` leaves out the steps before the check,
+if they change nothing that it reads and can't end the call with a success. Then only the check has to be run, as in `refund_only` in the same file.
 
 ## Show what always holds
 
@@ -271,8 +302,9 @@ The fields of a tuple are in alphabetical order.
   that, all contracts that it calls have to be known.
 - **`Keeps`, `Leaves` and `Fails` say nothing about a run that gets `stuck`,** either. The source checks (`changesOnly`, `staysWithin`,
   `onlyFor`) therefore refuse a function that can call a contract outside the world, directly or through a trait. For a trait you
-  can pass `closedWorld := true`; the result is then only about callees in the world.
-- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that looks at a field of a map's entry, or one more
+  can pass `closedWorld := true`; the result is then only about callees in the world. `changesHere` accepts such a call, under
+  [an assumption](#functions-that-call-contracts-nobody-knows).
+- **`onlyFor` can miss a check.** It doesn't follow one inside `not` or `match`, one that reads the field of an entry through a name from `let`, one that compares a field or a switch with `true`, or one more
   than five calls deep. Run such a function instead.
 - **The source checks take time that grows with nested calls**, and give up 30 calls deep. A chain of 16 functions that each call
   the next one twice took 3 seconds, and 22 took 38.

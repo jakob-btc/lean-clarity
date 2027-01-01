@@ -42,6 +42,14 @@ def Op.writes (self : Principal) : Op → List Cell
 
 abbrev Fn := Principal × String
 
+/-- The contract whose storage this is. -/
+def Cell.owner : Cell → Option Principal
+  | .var p _ | .map p _ | .ft p _ | .supply p _ | .nft p _ => some p
+  | .stx => none
+
+/-- The addresses of its contracts. -/
+abbrev World.ids (w : World) : List Principal := w.map (·.id)
+
 /-! ## The check -/
 
 /-- What is known about each name before running: its value, or `none`. -/
@@ -63,11 +71,12 @@ def Expr.value (k : Known) : Expr → Option Value
   | _ => none
 
 section
-variable (w : World) (closed : Bool) (cells : List Cell) (sub : Principal → String → List (Option Value) → Bool) (self : Principal)
+variable (w : World) (any : String → Bool) (cells : List Cell) (sub : Principal → String → List (Option Value) → Bool) (self : Principal)
 
 mutual
 /-- Every write in the expression is in `cells`, `sub` accepts every call in it, and the model has every form it uses.
-A call through a trait passes if its target is known, or if `closed` says that only contracts of the world are ever passed. -/
+A call through a trait passes if its target is known. If it isn't, `any` has to allow the function for contracts outside the world, and `sub`
+for all those inside. -/
 def Expr.inside : Known → Expr → Bool
   | _, .lit _ | _, .var _ => true
   | k, .ret e | k, .tryE e => e.inside k
@@ -87,7 +96,7 @@ def Expr.inside : Known → Expr → Bool
   | k, .callContract p f es => insideAll k es && sub p f (es.map (·.value k))
   | k, .callTrait x _ f es => insideAll k es && match lookup k x with
     | some (some (.principal p)) => sub p f (es.map (·.value k))
-    | _ => closed && w.all fun c => match lookup c.fns f with
+    | _ => any f && w.all fun c => match lookup c.fns f with
       | none => true
       | some fd => fd.params.length != es.length || sub c.id f (es.map (·.value k))
   | k, .asContract _ es b => insideAll k es && b.inside k
@@ -119,7 +128,7 @@ def callInside (w : World) (l : Limits) : (n : Nat) → Principal → String →
   | 0, _, _, _ => false
   | n + 1, p, f, vs => l.trusted.contains (p, f) && (w.find p f).isSome || !l.avoid.contains p && match w.find p f with
     | none => false
-    | some fd => fd.body.inside w l.closedWorld l.cells (callInside w l n) p (fd.params.zip vs)
+    | some fd => fd.body.inside w (fun _ => l.closedWorld) l.cells (callInside w l n) p (fd.params.zip vs)
 
 /-- No call to `f` in contract `p` can change anything outside `cells`. -/
 def changesOnly (w : World) (p : Principal) (f : String) (cells : List Cell) (closedWorld : Bool := false) : Bool :=

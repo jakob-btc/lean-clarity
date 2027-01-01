@@ -214,6 +214,42 @@ def with_ (f : World → Principal → Bool) : Bool := match load caller with
 #guard with_ fun w p => !changesOnly w p "out" [] (closedWorld := true)
 #guard with_ fun w p => !staysWithin w p "out" { cells := [], trusted := [(.contract 5 "outside", "poke")] }
 #guard with_ fun w p => !changesOnly w p "bump" [] && changesOnly w p "bump" [.var p "n"]
+-- next to contracts that aren't known, each function that is called outside has to be in the list
+#guard with_ fun w p => changesHere w ["poke"] p "run" [] && !changesHere w [] p "run" [] && !changesHere w ["poked"] p "run" []
+#guard with_ fun w p => changesHere w ["poke"] p "out" [] && !changesHere w [] p "out" []
+#guard with_ fun w p => !changesHere w ["poke", "bump"] p "bump" [] && changesHere w [] p "bump" [.var p "n"] && !changesHere w [] p "nothing" []
+
+/-- A trait call that can lead back to the same function, and one that can lead to another of its own. -/
+def looping := "(define-trait poker ((poke (<poker>) (response bool uint)))) (define-data-var n uint u0) (define-data-var m uint u0)
+  (define-public (poke (x <poker>)) (begin (var-set n u1) (contract-call? x poke x)))
+  (define-public (start (x <poker>)) (begin (var-set m u1) (contract-call? x poke x)))"
+def withLoop (f : World → Principal → Bool) : Bool := match load looping with
+  | .ok c => f [c] c.id
+  | .error _ => false
+#guard withLoop fun w p => changesHere w ["poke"] p "poke" [.var p "n"] && !changesHere w ["poke"] p "poke" [] && !changesHere w [] p "poke" [.var p "n"]
+#guard withLoop fun w p => changesHere w ["poke"] p "start" [.var p "n", .var p "m"]
+#guard withLoop fun w p => !changesHere w ["poke"] p "start" [.var p "m"] && !changesHere w ["poke"] p "start" [.var p "n"]
+
+/-- What `LeavesAlone.of` checks, for the other contract `other` and the function `poke`. -/
+def calm (other : String) : Bool := match load caller, Parse.contract (.contract 5 "u") 4 other with
+  | .ok c, .ok o => leavesAlone [c] [o] ["poke"]
+  | _, _ => false
+#guard calm "(define-data-var k uint u0) (define-public (poke) (begin (var-set k u1) (ok u1)))"
+#guard calm "(define-public (poke) (ok u1)) (define-public (other) (contract-call? .t bump))"
+#guard !calm "(define-public (poke) (contract-call? .t bump))"
+#guard !calm "(define-public (poke) (begin (try! (contract-call? .unknown poke)) (ok u1)))"
+
+/-- Steps that can be left out before a check, `n` of them. -/
+def skips (f : String) (n : Nat) (out : List String := ["poke"]) (keep : List String := []) (cells : Principal → List Cell := fun _ => []) : Bool :=
+  match load "(define-trait poker ((poke () (response uint uint)))) (define-data-var n uint u0)
+    (define-public (late (x <poker>) (who principal)) (let ((a (try! (contract-call? x poke))) (b (+ a u1))) (asserts! (is-eq who tx-sender) (err u1)) (ok b)))
+    (define-public (writes (x <poker>)) (begin (var-set n u1) (try! (contract-call? x poke)) (ok u1)))
+    (define-public (leaves (x <poker>)) (begin (asserts! (is-eq (var-get n) u0) (ok u5)) (try! (contract-call? x poke)) (ok u1)))" with
+  | .ok c => (World.find [c] c.id f).any fun fd => fd.body.harmlessTo [c] out (cells c.id) c.id keep n
+  | .error _ => false
+#guard skips "late" 2 && skips "late" 2 (keep := ["who"]) && skips "late" 3
+#guard !skips "late" 2 (keep := ["b"]) && !skips "late" 2 (out := []) && !skips "late" 4
+#guard !skips "writes" 1 && skips "writes" 2 (cells := fun p => [.var p "n"]) && !skips "leaves" 1
 
 def guarded := "(define-trait poker ((poke () (response uint uint)))) (define-read-only (is-owner (who principal)) (if (is-eq who .boss) (ok true) (err u1)))
   (define-public (early (x <poker>)) (begin (try! (contract-call? x poke)) (try! (is-owner contract-caller)) (ok u1)))
@@ -290,6 +326,30 @@ def flagged (m f : String) : Bool := only .sender f [.flag (.contract 5 "t") m]
 #guard !flagged "roles" "(define-public (f) (begin (asserts! (default-to false (map-get? roles (var-get other))) ERR) (ok (var-set n u1))))"
 #guard !flagged "roles" "(define-public (f) (begin (map-set roles tx-sender true) (asserts! (default-to false (map-get? roles tx-sender)) ERR) (ok (var-set n u1))))"
 #guard !flagged "roles" "(define-public (f) (if (default-to false (map-get? roles tx-sender)) ERR (ok (var-set n u1))))"
+-- an entry with a field that has to be `true`, read from the map at once, with a default, or by a function that returns the tuple
+def active (f : String) (more : List Key := []) : Bool := only .sender f (.entryField (.contract 5 "t") "people" "active" :: more)
+def people := "(define-map people {who: principal} {active: bool, old: bool, since: (optional uint)}) (define-read-only (get-person (p principal)) (default-to {active: false, old: true, since: none} (map-get? people {who: p}))) (define-read-only (is-active (p principal)) (get active (get-person p))) "
+def must (c : String) : String := people ++ "(define-public (f) (begin (asserts! " ++ c ++ " ERR) (ok (var-set n u1))))"
+#guard active (must "(get active (default-to {active: false, old: true, since: none} (map-get? people {who: tx-sender})))")
+#guard active (must "(default-to false (get active (map-get? people {who: tx-sender})))")
+#guard active (must "(get active (get-person tx-sender))") && active (must "(is-active tx-sender)") && active (must "(or (is-owner) (is-active tx-sender))")
+#guard active (must "(get active (unwrap! (map-get? people {who: tx-sender}) ERR))") && active (must "(get active (unwrap-panic (map-get? people {who: tx-sender})))")
+#guard !active (must "(get old (unwrap! (map-get? people {who: tx-sender}) ERR))") && !active (must "(get active (unwrap! (map-get? people {who: (var-get other)}) ERR))")
+#guard !active (must "(get active (unwrap! (map-get? people {who: tx-sender}) (ok true)))")
+-- another field, another address, a default that lets everyone in, or the opposite
+#guard !active (must "(get old (get-person tx-sender))") && !active (must "(get active (get-person (var-get other)))")
+#guard !active (must "(get active (default-to {active: true, old: false, since: none} (map-get? people {who: tx-sender})))")
+#guard !active (must "(default-to true (get active (map-get? people {who: tx-sender})))") && !active (must "(not (is-active tx-sender))")
+#guard !active (must "(is-some (map-get? people {who: tx-sender}))") && !active (must "(is-some (get active (map-get? people {who: tx-sender})))")
+#guard !active (people ++ "(define-public (f) (begin (map-set people {who: tx-sender} {active: true, old: false, since: none}) (asserts! (is-active tx-sender) ERR) (ok (var-set n u1))))")
+-- a switch
+def switch (c : String) (key : Key := .on (.contract 5 "t") "live") : Bool := match load ("(define-data-var live bool true) (define-data-var n uint u0) (define-read-only (is-live) (var-get live))
+    (define-public (f) (begin (asserts! " ++ c ++ " (err u1)) (ok (var-set n u1))))") with
+  | .ok c => onlyFor [c] c.id "f" .sender { keys := [key] }
+  | .error _ => false
+#guard switch "(var-get live)" && switch "(is-live)" && switch "(and (is-eq (var-get n) u0) (is-live))" && switch "(let ((l (var-get live))) l)"
+#guard !switch "(not (var-get live))" && !switch "(or (is-live) (is-eq (var-get n) u0))" && !switch "(var-get live)" (.on (.contract 5 "t") "n")
+#guard !switch "(begin (var-set live true) (var-get live))" && !switch "(let ((l (var-get live)) (l2 true)) l2)"
 -- one address or the other
 def oneOfTwo := "(define-public (f) (begin (asserts! (or (is-eq tx-sender (var-get owner)) (is-eq contract-caller ADMIN)) ERR) (ok (var-set n u1))))"
 #guard only .either oneOfTwo [.address (.contract 5 "boss")]
@@ -364,6 +424,8 @@ def answers : List (String × Report.Findings) := match load "(define-data-var o
     (define-public (let-go (c <t>)) (as-contract? ((with-all-assets-unsafe)) (try! (contract-call? c ping))))
     (define-public (rated (c <t>)) (ok (var-set fee (try! (contract-call? c rate)))))
     (define-public (only-vip) (begin (asserts! (default-to false (map-get? vips tx-sender)) (err u2)) (ok (var-set fee u1))))
+    (define-map staff principal {active: bool})
+    (define-public (only-staff) (begin (asserts! (get active (default-to {active: false} (map-get? staff tx-sender))) (err u2)) (ok (var-set fee u1))))
     (define-map votes uint uint)
     (define-public (raise (by uint)) (ok (var-set fee (+ (var-get fee) by))))
     (define-public (until (n uint)) (ok (var-set total (+ burn-block-height n))))
@@ -380,6 +442,8 @@ def me : Principal := .contract 5 "t"
 #guard says "stake" fun a => a.pays = [] && a.sets = [] && a.joins = [.map me "stakes"]
 #guard says "unstake" fun a => a.pays = [(.contract me, .stx)] && a.guards = [(.sender, { keys := [.entry me "stakes"] })]
 #guard says "only-vip" fun a => a.guards = [(.sender, { keys := [.flag me "vips"] })]
+#guard says "only-staff" fun a => a.guards = [(.sender, { keys := [.entryField me "staff" "active"] })]
+#guard says "only-staff" fun a => a.limited [] && !a.limited [.map me "staff"]
 #guard says "mint" fun a => a.mints = [.supply me "gold"]
 #guard says "move" fun a => a.pays = [(.from_ [.arg "from"], .ft me "gold")] && a.asks = []
 #guard says "move-own" fun a => a.asks = [.arg "from"] && !a.matters

@@ -177,6 +177,23 @@ theorem find_some {w : World} {p : Principal} {f : String} {fd : FnDef} (h : w.f
     · exact ⟨c, by simp, by simp_all, h⟩
     · obtain ⟨c', h1, h2⟩ := ih h; exact ⟨c', by simp [h1], h2⟩
 
+theorem find_append {w o : World} {p : Principal} {f : String} {fd : FnDef} (h : w.find p f = some fd) : (w ++ o).find p f = some fd := by
+  induction w with
+  | nil => cases h
+  | cons c w ih =>
+    simp only [List.cons_append, World.find] at h ⊢
+    split at h <;> rename_i e
+    · rw [ite_eq_left e]; exact h
+    · rw [ite_eq_right e]; exact ih h
+theorem find_ours {w o : World} {p : Principal} {f : String} (h : p ∈ w.ids) : (w ++ o).find p f = w.find p f := by
+  induction w with
+  | nil => cases h
+  | cons c w ih =>
+    simp only [List.cons_append, World.find]
+    split
+    · rfl
+    · rename_i e; exact ih ((List.mem_cons.1 h).resolve_left e)
+
 /-- What is known is true. -/
 def Known.Of (k : Known) (env : List (String × Value)) : Prop := ∀ n v, lookup k n = some (some v) → lookup env n = some v
 
@@ -275,48 +292,53 @@ theorem evalArgs_length {h : Handler} {ctx : Ctx} {env} : ∀ (es : List Expr) (
 def Ctx.Outside (avoid : List Principal) (ctx : Ctx) : Prop :=
   ctx.sender ∉ avoid ∧ ctx.caller ∉ avoid ∧ ctx.self ∉ avoid
 
-/-- What calls must satisfy: one that `sub` accepts keeps `R`. One to a missing function, or with the wrong number of arguments,
-has no answer. -/
-def HandlerKeeps (w : World) (avoid : List Principal) (R : State → State → Prop)
+/-- What calls from a context `C` must satisfy: one that `sub` accepts keeps `R`, and so does one to a contract outside `w` if `any` allows the
+function. One to a missing function, or with the wrong number of arguments, has no answer. -/
+def HandlerKeeps (w : World) (any : String → Bool) (C : Ctx → Prop) (R : State → State → Prop)
     (sub : Principal → String → List (Option Value) → Bool) (h : Caller) : Prop :=
-  ∀ inter ctx p f os args s, ctx.Outside avoid →
-    (∀ fd, w.find p f = some fd → fd.params.length = args.length → sub p f os = true) → Agree os args →
+  ∀ inter ctx p f os args s, C ctx →
+    (∀ fd, w.find p f = some fd → fd.params.length = args.length → sub p f os = true) → (p ∉ w.ids → any f = true) → Agree os args →
     inter = true ∨ ctx.self = p → (h inter ctx p f args s).Leaves (R s)
 
 section
-variable {w : World} {closed : Bool} {cells : List Cell} {avoid : List Principal} {R : State → State → Prop}
+variable {w : World} {any : String → Bool} {cells : List Cell} {C : Ctx → Prop} {R : State → State → Prop}
   {sub : Principal → String → List (Option Value) → Bool} {h : Caller} {fit : TraitId → Principal → String → Fit}
-  (hR : Tracks cells R) (hh : HandlerKeeps w avoid R sub h) {s0 : State}
-include hR hh
+  (hR : Tracks cells R) (hh : HandlerKeeps w any C R sub h)
+  (hC : ∀ ctx, C ctx → C { ctx with sender := ctx.self, caller := ctx.self }) (hx : ∀ p f vs, sub p f vs = true → p ∉ w.ids → any f = true) {s0 : State}
+include hR hh hC hx
 
-theorem HandlerKeeps.from {inter ctx p f os args s} (ho : ctx.Outside avoid)
-    (hf : ∀ fd, w.find p f = some fd → fd.params.length = args.length → sub p f os = true) (ha : Agree os args)
+omit hC hx in
+theorem HandlerKeeps.from {inter ctx p f os args s} (ho : C ctx)
+    (hf : ∀ fd, w.find p f = some fd → fd.params.length = args.length → sub p f os = true) (hn : p ∉ w.ids → any f = true) (ha : Agree os args)
     (hi : inter = true ∨ ctx.self = p) (hs : R s0 s) : (h inter ctx p f args s).Leaves (R s0) :=
-  (hh inter ctx p f os args s ho hf ha hi).imp fun _ => hR.trans hs
+  (hh inter ctx p f os args s ho hf hn ha hi).imp fun _ => hR.trans hs
 
-theorem foldVals_leaves {ctx : Ctx} (ho : ctx.Outside avoid) {f : String} (hf : sub ctx.self f [] = true) :
+omit hC in
+theorem foldVals_leaves {ctx : Ctx} (ho : C ctx) {f : String} (hf : sub ctx.self f [] = true) :
     ∀ (vs : List Value) (a : Value) (s : State), R s0 s → (foldVals h ctx f vs a s).Leaves (R s0)
   | [], _, _, hs => hs
-  | _ :: vs, _, _, hs => (hh.from hR ho (fun _ _ _ => hf) trivial (.inr rfl) hs).step fun a t ht => foldVals_leaves ho hf vs a t ht
+  | _ :: vs, _, _, hs => (hh.from hR ho (fun _ _ _ => hf) (hx _ _ _ hf) trivial (.inr rfl) hs).step fun a t ht => foldVals_leaves ho hf vs a t ht
 
-theorem mapVals_leaves {ctx : Ctx} (ho : ctx.Outside avoid) {f : String} (hf : sub ctx.self f [] = true) :
+omit hC in
+theorem mapVals_leaves {ctx : Ctx} (ho : C ctx) {f : String} (hf : sub ctx.self f [] = true) :
     ∀ (rows : List (List Value)) (s : State), R s0 s → (mapVals h ctx f rows s).Leaves (R s0)
   | [], _, hs => hs
-  | _ :: rows, _, hs => (hh.from hR ho (fun _ _ _ => hf) trivial (.inr rfl) hs).step fun _ t ht =>
+  | _ :: rows, _, hs => (hh.from hR ho (fun _ _ _ => hf) (hx _ _ _ hf) trivial (.inr rfl) hs).step fun _ t ht =>
       (mapVals_leaves ho hf rows t ht).step fun _ _ hu => hu
 
-theorem filterVals_leaves {ctx : Ctx} (ho : ctx.Outside avoid) {f : String} (hf : sub ctx.self f [] = true) :
+omit hC in
+theorem filterVals_leaves {ctx : Ctx} (ho : C ctx) {f : String} (hf : sub ctx.self f [] = true) :
     ∀ (vs : List Value) (s : State), R s0 s → (filterVals h ctx f vs s).Leaves (R s0)
   | [], _, hs => hs
-  | _ :: vs, _, hs => (hh.from hR ho (fun _ _ _ => hf) trivial (.inr rfl) hs).step fun _ t ht => by
+  | _ :: vs, _, hs => (hh.from hR ho (fun _ _ _ => hf) (hx _ _ _ hf) trivial (.inr rfl) hs).step fun _ t ht => by
       split
       · exact (filterVals_leaves ho hf vs t ht).step fun _ _ hu => hu
       · trivial
 
 set_option linter.unusedSectionVars false in
 mutual
-theorem eval_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List (String × Value)) (hk : k.Of env) : ∀ (e : Expr) (s : State),
-    e.inside w closed cells sub ctx.self k = true → R s0 s → (eval ⟨h, fit⟩ ctx env e s).Leaves (R s0)
+theorem eval_leaves (ctx : Ctx) (ho : C ctx) (k : Known) (env : List (String × Value)) (hk : k.Of env) : ∀ (e : Expr) (s : State),
+    e.inside w any cells sub ctx.self k = true → R s0 s → (eval ⟨h, fit⟩ ctx env e s).Leaves (R s0)
   | .lit _, _, _, hs => hs
   | .var n, s, _, hs => by rw [eval]; split <;> first | exact hs | trivial
   | .let1 n a b, s, hi, hs => by
@@ -379,11 +401,11 @@ theorem eval_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List
   | .call f es, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
     exact (evalArgs_leaves ctx ho k env hk es s hi.1 hs).bind (Q := R s0) (fun v t he ht =>
-      hh.from hR ho (fun _ _ _ => hi.2) (args_agree hk es s t v he) (.inr rfl) ht) fun _ => id
+      hh.from hR ho (fun _ _ _ => hi.2) (hx _ _ _ hi.2) (args_agree hk es s t v he) (.inr rfl) ht) fun _ => id
   | .callContract p f es, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
     exact (evalArgs_leaves ctx ho k env hk es s hi.1 hs).bind (Q := R s0) (fun v t he ht =>
-      hh.from hR ho (fun _ _ _ => hi.2) (args_agree hk es s t v he) (.inl rfl) ht) fun _ => id
+      hh.from hR ho (fun _ _ _ => hi.2) (hx _ _ _ hi.2) (args_agree hk es s t v he) (.inl rfl) ht) fun _ => id
   | .callTrait x _ f es, s, hi, hs => by
     rw [Expr.inside, Bool.and_eq_true] at hi
     rw [eval]; split
@@ -391,7 +413,16 @@ theorem eval_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List
       refine (evalArgs_leaves ctx ho k env hk es s hi.1 hs).bind (Q := R s0) (fun v t he ht => ?_) fun _ => id
       split
       · exact ht
-      refine Fit.close_leaves _ (hh.from hR ho ?_ (args_agree hk es s t v he) (.inl rfl) ht) ht
+      refine Fit.close_leaves _ (hh.from hR ho ?_ ?_ (args_agree hk es s t v he) (.inl rfl) ht) ht
+      rotate_left
+      · intro hp'
+        have hi := hi.2
+        split at hi
+        · rename_i q hq
+          have e := hk x _ hq
+          rw [hp] at e; cases e
+          exact hx _ _ _ hi hp'
+        · rw [Bool.and_eq_true] at hi; exact hi.1
       intro fd hf hn
       have hi := hi.2
       split at hi
@@ -409,7 +440,7 @@ theorem eval_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List
     simp only [Expr.inside, Bool.and_eq_true] at hi
     refine (evalArgs_leaves ctx ho k env hk es s hi.1 hs).step fun v t ht => ?_
     split
-    · exact (eval_leaves { ctx with sender := ctx.self, caller := ctx.self } ⟨ho.2.2, ho.2.2, ho.2.2⟩ k env hk b _ hi.2 (hR.next ht (.clearMoved .refl))).closeAsContract hR ht
+    · exact (eval_leaves { ctx with sender := ctx.self, caller := ctx.self } (hC _ ho) k env hk b _ hi.2 (hR.next ht (.clearMoved .refl))).closeAsContract hR ht
     · trivial
   | .restrict o ks es b, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
@@ -419,27 +450,27 @@ theorem eval_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List
     · trivial
   | .asSelf b, s, hi, hs => by
     rw [Expr.inside] at hi
-    exact eval_leaves { ctx with sender := ctx.self, caller := ctx.self } ⟨ho.2.2, ho.2.2, ho.2.2⟩ k env hk b s hi hs
+    exact eval_leaves { ctx with sender := ctx.self, caller := ctx.self } (hC _ ho) k env hk b s hi hs
   | .fold f a b, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
     refine (eval_leaves ctx ho k env hk a s hi.1.2 hs).step fun l t ht => (eval_leaves ctx ho k env hk b t hi.2 ht).step fun i u hu => ?_
     split
-    · exact foldVals_leaves hR hh ho hi.1.1 _ _ _ hu
+    · exact foldVals_leaves hR hh hx ho hi.1.1 _ _ _ hu
     · trivial
   | .map f es, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
     refine (evalArgs_leaves ctx ho k env hk es s hi.2 hs).step fun l t ht => ?_
     split
-    · exact (mapVals_leaves hR hh ho hi.1 _ _ ht).step fun _ _ hu => hu
+    · exact (mapVals_leaves hR hh hx ho hi.1 _ _ ht).step fun _ _ hu => hu
     · trivial
   | .filter f a, s, hi, hs => by
     simp only [Expr.inside, Bool.and_eq_true] at hi
     refine (eval_leaves ctx ho k env hk a s hi.2 hs).step fun l t ht => ?_
     split
-    · exact (filterVals_leaves hR hh ho hi.1 _ _ ht).step fun _ _ hu => hu
+    · exact (filterVals_leaves hR hh hx ho hi.1 _ _ ht).step fun _ _ hu => hu
     · trivial
-theorem evalArgs_leaves (ctx : Ctx) (ho : ctx.Outside avoid) (k : Known) (env : List (String × Value)) (hk : k.Of env) : ∀ (es : List Expr) (s : State),
-    insideAll w closed cells sub ctx.self k es = true → R s0 s → (evalArgs ⟨h, fit⟩ ctx env es s).Leaves (R s0)
+theorem evalArgs_leaves (ctx : Ctx) (ho : C ctx) (k : Known) (env : List (String × Value)) (hk : k.Of env) : ∀ (es : List Expr) (s : State),
+    insideAll w any cells sub ctx.self k es = true → R s0 s → (evalArgs ⟨h, fit⟩ ctx env es s).Leaves (R s0)
   | [], _, _, hs => hs
   | e :: es, s, hi, hs => by
     simp only [insideAll, Bool.and_eq_true] at hi
@@ -453,11 +484,18 @@ def Limits.Trust (l : Limits) (w : World) (R : State → State → Prop) : Prop 
   ∀ p f, (p, f) ∈ l.trusted → ∀ d inter ctx args s, ctx.Outside l.avoid → inter = true ∨ ctx.self = p →
     (callN w d inter ctx p f args s).Leaves (R s)
 
+theorem callInside_ids {w : World} {l : Limits} : ∀ {n p f vs}, callInside w l n p f vs = true → p ∈ w.ids
+  | 0, _, _, _, h => absurd h Bool.false_ne_true
+  | n + 1, p, f, vs, h => by
+    cases hf : w.find p f with
+    | none => simp [callInside, hf] at h
+    | some fd => obtain ⟨c, hc, rfl, _⟩ := find_some hf; exact List.mem_map_of_mem hc
+
 unseal callN in
 theorem callN_leaves {w : World} {l : Limits} {R : State → State → Prop} (hR : Tracks l.cells R) (ht : l.Trust w R) :
-    ∀ n d, HandlerKeeps w l.avoid R (callInside w l n) (callN w d)
-  | _, 0 => fun _ _ _ _ _ _ _ _ _ _ _ => trivial
-  | n, d + 1 => fun inter ctx p f os args s ho hf ha hi => by
+    ∀ n d, HandlerKeeps w (fun _ => l.closedWorld) (·.Outside l.avoid) R (callInside w l n) (callN w d)
+  | _, 0 => fun _ _ _ _ _ _ _ _ _ _ _ _ => trivial
+  | n, d + 1 => fun inter ctx p f os args s ho hf _ ha hi => by
     by_cases htr : (p, f) ∈ l.trusted
     · exact ht p f htr (d + 1) inter ctx args s ho hi
     show Out.Leaves (R s) (match w.find p f with | none => _ | some fd => _)
@@ -487,7 +525,8 @@ theorem callN_leaves {w : World} {l : Limits} {R : State → State → Prop} (hR
               · exact ho.1
               · exact ho.2.2
               · exact ho.2.1
-            exact (eval_leaves hR (callN_leaves hR ht n d) _ ho' _ _ (ha.bindParams henv) _ _ (by rw [hself]; exact hb.2) hR.refl).closeCall hR
+            exact (eval_leaves hR (callN_leaves hR ht n d) (fun _ h => ⟨h.2.2, h.2.2, h.2.2⟩)
+              (fun _ _ _ h hp => absurd (callInside_ids h) hp) _ ho' _ _ (ha.bindParams henv) _ _ (by rw [hself]; exact hb.2) hR.refl).closeCall hR
 
 /-- `callN_changesOnly`, also for a check made with `closedWorld := true`. Then it says something only for trait arguments
 that name contracts of `w`: for any other the model has no answer, although the chain runs that contract. -/
@@ -495,7 +534,7 @@ theorem callN_changesOnly' {w : World} {p : Principal} {f : String} {cells : Lis
     (h : changesOnly w p f cells closedWorld = true)
     (d : Nat) (ctx : Ctx) (args : List Value) (s : State) : (callN w d true ctx p f args s).Keeps cells s :=
   callN_leaves (l := { cells, closedWorld }) (.changedOnly cells) (fun _ _ h => absurd h (by simp)) 30 d true ctx p f [] args s
-    ⟨by simp, by simp, by simp⟩ (fun _ _ _ => h) trivial (.inl rfl)
+    ⟨by simp, by simp, by simp⟩ (fun _ _ _ => h) (absurd (callInside_ids h)) trivial (.inl rfl)
 
 /-- **A function that passes `changesOnly` changes only those cells**, for every caller, argument and state. -/
 theorem callN_changesOnly {w : World} {p : Principal} {f : String} {cells : List Cell} (h : changesOnly w p f cells = true)
@@ -507,6 +546,84 @@ any change to `cells`. -/
 theorem callN_staysWithin {w : World} {p : Principal} {f : String} {l : Limits} (h : staysWithin w p f l = true)
     {R : State → State → Prop} (hR : Tracks l.cells R) (ht : l.Trust w R) (d : Nat) (ctx : Ctx) (ho : ctx.Outside l.avoid)
     (args : List Value) (s : State) : (callN w d true ctx p f args s).Leaves (R s) :=
-  callN_leaves hR ht 30 d true ctx p f [] args s ho (fun _ _ _ => h) trivial (.inl rfl)
+  callN_leaves hR ht 30 d true ctx p f [] args s ho (fun _ _ _ => h) (absurd (callInside_ids h)) trivial (.inl rfl)
+
+/-! ## Source checks next to other contracts -/
+
+section
+variable {w w' : World} {cells : List Cell} {sub sub' : Principal → String → List (Option Value) → Bool} {self : Principal}
+
+mutual
+/-- What a source check accepts, it also accepts in another world, if that holds for the calls in it. Not for a closed world: there, a trait
+argument may name more contracts. -/
+theorem Expr.inside_mono (h : ∀ p f vs, sub p f vs = true → sub' p f vs = true) :
+    ∀ (e : Expr) (k : Known), e.inside w (fun _ => false) cells sub self k = true → e.inside w' (fun _ => false) cells sub' self k = true
+  | .lit _, _, _ | .var _, _, _ => rfl
+  | .ret e, k, he | .tryE e, k, he | .asSelf e, k, he => by simp only [Expr.inside] at he ⊢; exact e.inside_mono h _ he
+  | .let1 _ a b, k, he | .seq a b, k, he | .unwrapE a b, k, he | .unwrapErrE a b, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨a.inside_mono h _ he.1, b.inside_mono h _ he.2⟩
+  | .ite a b c, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢
+    refine ⟨a.inside_mono h _ he.1, ?_⟩
+    have := he.2
+    split <;> rename_i e <;> simp only [e] at this ⊢
+    · exact b.inside_mono h _ this
+    · exact c.inside_mono h _ this
+    · simp only [Bool.and_eq_true] at this ⊢; exact ⟨b.inside_mono h _ this.1, c.inside_mono h _ this.2⟩
+  | .matchOpt a n b c, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢
+    refine ⟨⟨a.inside_mono h _ he.1.1, c.inside_mono h _ he.1.2⟩, ?_⟩
+    have := he.2
+    split
+    · rfl
+    · split at this
+      · rename_i e _ e'; exact absurd e' e
+      · exact b.inside_mono h _ this
+  | .matchRes a n b m c, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨⟨a.inside_mono h _ he.1.1, b.inside_mono h _ he.1.2⟩, c.inside_mono h _ he.2⟩
+  | .op o es, k, he => by simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨he.1, insideAll_mono h es _ he.2⟩
+  | .tuple _ es, k, he => by simp only [Expr.inside] at he ⊢; exact insideAll_mono h es _ he
+  | .call f es, k, he | .callContract _ f es, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨insideAll_mono h es _ he.1, h _ _ _ he.2⟩
+  | .callTrait x t f es, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢
+    refine ⟨insideAll_mono h es _ he.1, ?_⟩
+    have := he.2
+    split at this
+    · exact h _ _ _ this
+    · simp at this
+  | .asContract _ es b, k, he => by simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨insideAll_mono h es _ he.1, b.inside_mono h _ he.2⟩
+  | .restrict a _ es b, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨⟨a.inside_mono h _ he.1.1, insideAll_mono h es _ he.1.2⟩, b.inside_mono h _ he.2⟩
+  | .fold f a b, k, he => by
+    simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨⟨h _ _ _ he.1.1, a.inside_mono h _ he.1.2⟩, b.inside_mono h _ he.2⟩
+  | .map f es, k, he => by simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨h _ _ _ he.1, insideAll_mono h es _ he.2⟩
+  | .filter f a, k, he => by simp only [Expr.inside, Bool.and_eq_true] at he ⊢; exact ⟨h _ _ _ he.1, a.inside_mono h _ he.2⟩
+theorem insideAll_mono (h : ∀ p f vs, sub p f vs = true → sub' p f vs = true) :
+    ∀ (es : List Expr) (k : Known), insideAll w (fun _ => false) cells sub self k es = true → insideAll w' (fun _ => false) cells sub' self k es = true
+  | [], _, _ => rfl
+  | e :: es, k, he => by simp only [insideAll, Bool.and_eq_true] at he ⊢; exact ⟨e.inside_mono h _ he.1, insideAll_mono h es _ he.2⟩
+end
+end
+
+/-- What stays within its limits in `w` calls nothing outside `w`, so it also does with other contracts next to these. -/
+theorem callInside_append {w o : World} {l : Limits} (hl : l.closedWorld = false) :
+    ∀ n p f vs, callInside w l n p f vs = true → callInside (w ++ o) l n p f vs = true
+  | 0, _, _, _, h => by cases h
+  | n + 1, p, f, vs, h => by
+    simp only [callInside, Bool.or_eq_true, Bool.and_eq_true] at h ⊢
+    cases hf : w.find p f with
+    | none => rw [hf] at h; simp at h
+    | some fd =>
+      rw [hf] at h; rw [find_append hf]
+      refine h.imp id fun h => ⟨h.1, ?_⟩
+      have := h.2
+      rw [hl] at this ⊢
+      exact Expr.inside_mono (callInside_append hl n) _ _ this
+
+/-- **A function that passes `changesOnly` in `w` changes only those cells next to any other contracts `o`**, of which nothing is known. -/
+theorem callN_changesOnly_append {w : World} {p : Principal} {f : String} {cells : List Cell} (h : changesOnly w p f cells = true) (o : World)
+    (d : Nat) (ctx : Ctx) (args : List Value) (s : State) : (callN (w ++ o) d true ctx p f args s).Keeps cells s :=
+  callN_changesOnly (callInside_append rfl _ _ _ _ h) d ctx args s
 
 end Clarity

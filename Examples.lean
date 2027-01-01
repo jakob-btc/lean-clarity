@@ -7,3 +7,4 @@ import Examples.Mint
 import Examples.Split
 import Examples.Market
 import Examples.Vault
+import Examples.Shop
