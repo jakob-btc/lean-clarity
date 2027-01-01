@@ -46,10 +46,10 @@ theorem read_balance {s : State} (h : world.Typed s) (p : Principal) : s.map ban
   cases h
   simp [owed, hv, amountOf]
 
-/-- The total covers what is owed, and the bank holds at least the total. -/
+/-- The total is exactly the sum of what the bank owes its users, and the bank holds at least the total. -/
 structure Solvent (s : State) : Prop where
   typed : world.Typed s
-  covered : SumAtMost (owed s) (Examples.total s)
+  sum : SumIs (owed s) (Examples.total s)
   held : Examples.total s ≤ coins s bank
 
 /-! ## Each function
@@ -165,7 +165,7 @@ theorem Solvent.congr {s s' : State} (h : Solvent s) (ht : world.Typed s') (hv :
     (hc : coins s bank ≤ coins s' bank) : Solvent s' := by
   have e : owed s' = owed s := by funext p; simp only [owed, hm]
   have e' : Examples.total s' = Examples.total s := by simp only [Examples.total, hv]
-  exact ⟨ht, by rw [e, e']; exact h.covered,
+  exact ⟨ht, by rw [e, e']; exact h.sum,
     by rw [e']; exact Nat.le_trans h.held hc⟩
 
 /-- No call by anyone can leave the bank short. Only the bank's own code can act as the bank, and its one call as
@@ -179,7 +179,7 @@ theorem Solvent.step {s : State} (h : Solvent s) (d : Nat) (ctx : Ctx) (hu : ctx
     simp only
     rcases (deposit d ctx s h.typed a).result with ⟨_, r⟩ | ⟨_, r⟩
     · refine ⟨typed .., ?_, ?_⟩
-      · refine h.covered.set ctx.sender r.others ?_
+      · refine h.sum.set ctx.sender r.others ?_
         have e := r.entry; have e' := r.total
         rw [e, e']; omega
       · have c := r.coins bank; have e := r.total; have := h.held
@@ -188,9 +188,9 @@ theorem Solvent.step {s : State} (h : Solvent s) (d : Nat) (ctx : Ctx) (hu : ctx
   | withdraw a =>
     simp only
     rcases (withdraw d ctx s h.typed a).result with ⟨_, ha, r⟩ | ⟨_, r⟩
-    · have ht := h.covered.one ctx.sender
+    · have ht := h.sum.one ctx.sender
       refine ⟨typed .., ?_, ?_⟩
-      · refine h.covered.set ctx.sender r.others ?_
+      · refine h.sum.set ctx.sender r.others ?_
         have e := r.entry; have e' := r.total
         rw [e, e']; omega
       · have c := r.coins bank; have e := r.total; have := h.held
@@ -237,11 +237,11 @@ theorem can_withdraw {s : State} (h : Solvent s) (hb : Balanced s) (user : Princ
       change ¬ ((callN world (15 + 5) true ⟨user, user, user⟩ bank "withdraw" [.uint a] s).result s).1 = _
       rcases no with no | ⟨e, no⟩ <;> rw [no] <;> simp
   have hc : coins s user + a ≤ maxUint :=
-    hb.fits coin "coin" (src := bank) (Ne.symm hu) (by have := h.covered.one user; have := h.held; simp only [coins] at *; omega)
+    hb.fits coin "coin" (src := bank) (Ne.symm hu) (by have := h.sum.one user; have := h.held; simp only [coins] at *; omega)
   have h1 := read_total h.typed
   have h2 : s.map bank "balances" (key user) = some (.tuple [("amount", .uint (owed s user))]) :=
     (read_balance h.typed user).resolve_left fun hn => by have := owed_none hn; omega
-  have h3 := h.covered.one user
+  have h3 := h.sum.one user
   have h4 : ¬ coins s bank < a := by have := h.held; omega
   have h5 : a ≤ Examples.total s := by omega
   have h6 : ¬ a = 0 := by omega

@@ -7,6 +7,7 @@ import Clarity.Proof
 import Clarity.Depth
 import Clarity.Typed
 import Clarity.Total
+import Clarity.Sums
 import Clarity.Effects
 import Clarity.Guards
 import Clarity.Outside
