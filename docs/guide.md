@@ -11,7 +11,9 @@ How to prove things about your own contracts. [`Examples/Bank.lean`](../Examples
 ```toml
 name = "my-proofs"
 defaultTargets = ["Proofs"]
-moreLeanArgs = ["-M6000"] # stop with a message at 6 GB of memory, when a proof runs away
+# Stop a proof that runs away with a message, soon after it passes 6 GB of memory: in `lake build`, and in the editor.
+moreLeanArgs = ["-M6000"]
+moreGlobalServerArgs = ["-M6000"]
 
 [[require]]
 name = "lean-clarity"
@@ -33,6 +35,9 @@ needs = ["contracts"]
 Write your proofs in `Proofs.lean`, starting with `import Clarity`, and run `lake build` in that folder; contract paths are
 relative to it. Keep the contracts in the folder that `input_dir` names. Lake doesn't watch other files, so if one changed there, the
 last build would still look good.
+
+Avoid `set_option maxHeartbeats 0`. It turns off Lean's own limit on long proofs, and at the memory limit Lean can then crash without
+naming the line.
 
 The number after `version` in `clarity_contract` is the Clarity version that the contract was deployed with, from 1 to 7.
 
