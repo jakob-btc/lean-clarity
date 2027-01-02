@@ -1,6 +1,7 @@
 import Clarity
 import Clarity.Allowances
 import Examples.Settings
+import Examples.Bank
 import Examples.Mint
 import Show
 
@@ -854,6 +855,35 @@ def relayed (listed : Bool) : Option Nat := do
 example (d : Nat) (ctx : Ctx) (n : Nat) (to : Principal) (s : State) (_ : world.Typed s) :
     (callN world (d + 5) true ctx gold "mint" [.uint n, .principal to] s).Sat fun v _ => v ∈ [.ok (.bool true), .err (.uint 1), .err (.uint 401)] := by
   clar_run_typed <;> simp
+end
+
+/-! ## Sums over a map -/
+
+section
+local notation "bank" => addr!"SP000000000000000000002Q6VF78.bank"
+clarity_sum Owed := Examples.world "SP000000000000000000002Q6VF78.bank" "get-balance"
+check_axioms Owed.adds
+def user (n : Nat) : Value := .tuple [("owner", .principal (.standard n))]
+def entry (n : Nat) : Option Value := some (.tuple [("amount", .uint n)])
+
+-- two deposits, one that replaces another, and one that is gone
+example (s : State) (fin : Owed.finite s) (start : Owed s = 0) (empty : ∀ k, s.hasMap bank "balances" k = false) :
+    Owed ((((s.setMap bank "balances" (user 1) (entry 5)).setMap bank "balances" (user 2) (entry 7)).setMap bank "balances" (user 1) (entry 9)).setMap bank "balances" (user 2) .none) = 9 := by
+  simp_all [Owed, Owed.finite, user, entry, clar_state, Value.part, Value.nat]
+-- another number isn't the sum
+example (s : State) (h : Examples.world.Typed s) (fin : Owed.finite s) : ¬SumOf Examples.world bank "get-balance" [.principal] s (Owed s + 1) := fun wrong => by
+  have := wrong.unique (Owed.adds s h fin); omega
+-- a map that nobody knows to be finite has no sum to speak of
+example (s : State) (empty : s.hasMap bank "balances" (user 1) = false) : True := by
+  have (_ : Owed.finite s) : Owed (s.setMap bank "balances" (user 1) (entry 5)) = Owed s + 5 := by
+    simp_all [Owed, Owed.finite, user, entry, clar_state, Value.part, Value.nat]
+  fail_if_success
+    have : Owed (s.setMap bank "balances" (user 1) (entry 5)) = Owed s + 5 := by
+      simp_all [Owed, Owed.finite, user, entry, clar_state, Value.part, Value.nat]
+  trivial
+/-- error: it has to return a number in every case, not -/
+#guard_msgs (substring := true) in
+clarity_sum NoSum := Examples.world "SP000000000000000000002Q6VF78.bank" "deposit"
 end
 
 end Tests

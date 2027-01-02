@@ -367,9 +367,6 @@ def sumsIn (w : World) (p : Principal) (f : String) : List (Except String Sum) :
   (reached w everyCall [(p, f)] []).filterMap fun (q, n) =>
     if likeSum w q n then some (Sum.of w q n) else none
 
-/-- Does this code ask for a sum? -/
-def asksSum (w : World) (p : Principal) (e : Expr) : Bool := (reached w everyCall (e.calls w p) []).any fun (q, n) => (w.find q n).any (isSum n)
-
 def properties (w : World) : List Property :=
   -- most projects have none
   let sums (p : Principal) (f : String) := if w.any fun c => c.fns.any fun (n, _) => n.startsWith "sum-of-" then sumsIn w p f else []

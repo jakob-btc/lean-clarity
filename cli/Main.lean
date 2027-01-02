@@ -287,8 +287,7 @@ def start (w : World) : State :=
 /-- Write the proof for these properties and helpers into a folder, and have Lean check it. `texts` are the contracts as they were read, with their tests. -/
 def confirm (dir : String) (world : World) (texts : List (Principal × Nat × String)) (proved : List Prove.Property) (helpers : List Prove.Helper) : IO Confirmed := do
   let mut hs : List Prove.Helper := []
-  -- to Lean, a `sum-of-` is what the source says
-  for h in helpers do unless Prove.asksSum world h.self h.fn.body || hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
+  for h in helpers do unless hs.any fun g => g.self = h.self && Write.sameFn g.fn h.fn do hs := hs ++ [h]
   let names := world.map (·.id.text.toLower)
   if names.eraseDups.length < names.length then return .error "the names of two contracts differ only in upper and lower case"
   let mut files : List Write.File := []
@@ -380,7 +379,7 @@ def prove_ (o : Options) (world : World) (failed : Bool) (texts : List (Principa
   let text (v : Value) : String := Show.value names v
   let wrong := told.filter fun (q, a) => (a matches .proved | .unless _) && (broken.lookup q.name).isSome
   let proved := told.filterMap fun (q, a) => if (a matches .proved) && (broken.lookup q.name).isNone then some q else none
-  let asked := proved.filter fun q => q.sums.isEmpty && (o.only.isEmpty || o.only.any (isCalled q))
+  let asked := proved.filter fun q => (o.only.isEmpty || o.only.any (isCalled q))
   let checked : Option Confirmed ← match o.proof with
     | some dir => if asked.isEmpty then pure (some (.ok [])) else some <$> confirm dir world texts asked (helped.flatMap fun (q, hs, _) => if asked.any (·.name = q.name) then hs else [])
     | none => pure none

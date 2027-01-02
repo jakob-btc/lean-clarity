@@ -1,5 +1,6 @@
 import Clarity.Test
 import Clarity.Load
+import Clarity.Sums
 
 /-!
 # Proofs without help
@@ -71,14 +72,30 @@ partial def principal? (e : Lean.Expr) : Option Principal := match e.consumeMDat
   | _ => none
 def string? (e : Lean.Expr) : Option String := match e.consumeMData with | .lit (.strVal n) => some n | _ => none
 
+/-- The functions in `w.saying sums`, with the numbers that they return. -/
+partial def said? (l : Lean.Expr) : Option (List ((Principal × String) × Lean.Expr)) := match l.consumeMData.getAppFnArgs with
+  | (``List.nil, _) => some []
+  | (``List.cons, #[_, a, l]) => do
+    let (``Prod.mk, #[_, _, f, n]) := a.consumeMData.getAppFnArgs | none
+    let (``Prod.mk, #[_, _, c, f]) := f.consumeMData.getAppFnArgs | none
+    return ((← principal? c, ← string? f), n) :: (← said? l)
+  | _ => none
+
 unsafe def worldOf' (w : Lean.Expr) : MetaM (Option World) := do
+  if let (``World.saying, #[w, l]) := w.consumeMData.getAppFnArgs then
+    let (some world, some l) := (← worldOf' w, said? l) | return none
+    return some (world.saying (l.map fun (f, _) => (f, 0)))
   let .const n _ := w.consumeMData | return none
   return some (← evalConst World n)
 @[implemented_by worldOf'] opaque worldOf (w : Lean.Expr) : MetaM (Option World)
 
 /-- The constant for a function of a world made by `clarity_world`, and the function. -/
-def fnOf (w : Lean.Expr) (p : Principal) (f : String) : MetaM (Option (Lean.Expr × FnDef)) := do
+partial def fnOf (w : Lean.Expr) (p : Principal) (f : String) : MetaM (Option (Lean.Expr × FnDef)) := do
   let some world ← worldOf w | return none
+  if let (``World.saying, #[v, l]) := w.consumeMData.getAppFnArgs then
+    match (said? l).bind (·.find? (·.1 = (p, f))), world.find p f with
+    | some (_, n), some fd => return some (mkApp4 (mkConst ``FnDef.mk) (toExpr fd.kind) (toExpr fd.params) (toExpr fd.types) (.app (mkConst ``Clarity.Expr.lit) (.app (mkConst ``Value.uint) n)), fd)
+    | _, _ => return ← fnOf v p f
   let .const n _ := w.consumeMData | return none
   let some i := world.findIdx? (·.id = p) | return none
   let some v := (← getConstInfo n).value? | return none
@@ -301,6 +318,179 @@ macro_rules
   | `(tactic| clar_run_typed) => `(tactic| clar_run [readVar, readMap, readNft, floatIte, Shape.expand, Shape.fields, Shape.each])
   | `(tactic| clar_run_typed [$ls,*]) => `(tactic| clar_run [readVar, readMap, readNft, floatIte, Shape.expand, Shape.fields, Shape.each, $ls,*])
 
+/-! ## What a function adds up to -/
+
+/-- It returns a number for which `Q` holds. -/
+def Out.Counts (Q : Nat → State → Prop) (x : Out Value) : Prop := ∃ n s, x = .ok (.uint n) s ∧ Q n s
+namespace Out
+theorem counts_ok (Q n s) : (Out.ok (.uint n) s).Counts Q = Q n s :=
+  propext ⟨fun ⟨_, _, e, h⟩ => by cases e; exact h, fun h => ⟨_, _, rfl, h⟩⟩
+theorem counts_ite {Q} {c : Prop} [Decidable c] {a b : Out Value} (ha : c → a.Counts Q) (hb : ¬c → b.Counts Q) : (if c then a else b).Counts Q := by
+  split <;> first | exact ha ‹_› | exact hb ‹_›
+theorem counts_congr {Q} {x y : Out Value} (h : x = y) : x.Counts Q = y.Counts Q := by rw [h]
+theorem Counts.eq {x : Out Value} {n : Nat} {s : State} (h : x.Counts fun m t => m = n ∧ t = s) : x = .ok (.uint n) s := by
+  obtain ⟨_, _, h, rfl, rfl⟩ := h; exact h
+end Out
+
+open Lean Meta Simp in
+/-- `x.Counts Q`: run `x` up to the next open condition. -/
+simproc_decl runCounts (Out.Counts _ _) := fun e => do
+  let e := (← instantiateMVars e).consumeMData
+  let_expr Out.Counts Q x := e | return .continue
+  let r ← simpRun x
+  let proof? ← r.proof?.mapM fun _ => do mkAppOptM ``Out.counts_congr #[Q, none, none, ← proofOf x r]
+  if let (``Out.ok, #[_, v, s]) := r.expr.getAppFnArgs then if let (``Value.uint, #[n]) := v.consumeMData.getAppFnArgs then
+    let step := mkApp3 (mkConst ``Out.counts_ok) Q n s
+    return .done { expr := (mkApp2 Q n s).headBeta, proof? := ← match proof? with | none => pure step | some h => mkEqTrans h step }
+  return .done { expr := mkApp2 e.getAppFn Q r.expr, proof? }
+
+namespace Auto
+open Lean Meta Elab Tactic
+/-- Every way through a function that counts, down to `Q n s`. With the number that it returns on the whole. -/
+partial def counts (g : MVarId) (known : Array Name := #[]) : TacticM (Lean.Expr × List MVarId) := g.withContext do
+  let rules ← known.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):ident)
+  let [g] ← Tactic.run g (do evalTactic (← `(tactic| (try rw [callN_succ]); try clar_auto [↓runCounts, $rules,*]))) | throwError "counts"
+  g.withContext do
+    let t := (← instantiateMVars (← g.getType)).consumeMData
+    let_expr Out.Counts _ x := t |
+      let some n := t.getAppArgs[0]? | throwError "it isn't followed to its end"
+      return ((if t.isAppOfArity ``And 2 then n.getArg! 1 else n), [g])
+    unless x.isAppOfArity ``ite 5 do throwError "it has to return a number in every case, not {x}"
+    let c := x.getArg! 1
+    let [a, b] ← g.apply (mkConst ``Out.counts_ite) | throwError "ite"
+    let n := Name.mkSimple s!"c{known.size}"
+    let (_, a) ← a.intro n; let (_, b) ← b.intro n
+    let (u, l) ← counts a (known.push n); let (v, r) ← counts b (known.push n)
+    return (← mkAppOptM ``ite #[mkConst ``Nat, c, x.getArg! 2, u, v], l ++ r)
+
+/-- Where in the key `v` stands: from `k` down to it. -/
+partial def path? (v key k : Lean.Expr) : MetaM (Option Lean.Expr) := do
+  if !key.hasFVar then return none
+  if ← withReducibleAndInstances (isDefEq v key) then return some k
+  let (``Value.tuple, #[fs]) := key.consumeMData.getAppFnArgs | return none
+  let mut l := fs.consumeMData
+  let mut i := 0
+  while l.isAppOfArity ``List.cons 3 do
+    if let some e ← path? v (← whnfR (l.getArg! 1)).appArg! (mkApp2 (mkConst ``Value.part) (mkNatLit i) k) then return some e
+    l := (l.getArg! 2).consumeMData; i := i + 1
+  return none
+
+/-- What in the key isn't an argument has to be as it stands there. -/
+partial def fixed (args : Array Lean.Expr) (key k : Lean.Expr) : MetaM (Array Lean.Expr) := do
+  for a in args do if ← withReducibleAndInstances (isDefEq a key) then return #[]
+  unless key.hasFVar do return #[← mkEq k key]
+  let (``Value.tuple, #[fs]) := key.consumeMData.getAppFnArgs | throwError "the key {key} isn't made of the arguments"
+  let mut l := fs.consumeMData
+  let mut i := 0
+  let mut out := #[]
+  while l.isAppOfArity ``List.cons 3 do
+    out := out ++ (← fixed args (← whnfR (l.getArg! 1)).appArg! (mkApp2 (mkConst ``Value.part) (mkNatLit i) k))
+    l := (l.getArg! 2).consumeMData; i := i + 1
+  return out
+end Auto
+
+open Lean Meta Elab Tactic in
+@[inherit_doc Auto.counts]
+elab "clar_count" : tactic => do
+  let (_, gs) ← Auto.counts (← getMainGoal)
+  for g in gs do
+    setGoals [g]
+    evalTactic (← `(tactic| (refine ⟨?_, rfl⟩; simp_all -implicitDefEqProofs [State.entry, -reduceCtorEq, ctorEq, Value.part, Value.nat, Value.num, Value.flag, Value.who, Value.bytes, Value.text])))
+  setGoals []
+
+/-- For `∀ s, w.Typed s → forTyped types fun args => back (key args) = args ∧ callN … = .ok (.uint (s.entry …)) s`. -/
+macro "clar_sum_run" : tactic => `(tactic| (
+  intro s typed
+  simp -implicitDefEqProofs only [forTyped, Shape.each]
+  intros
+  refine ⟨rfl, Out.Counts.eq ?_⟩
+  clar_count))
+
+/-- For the other direction: a key that counts is the key of some arguments. -/
+macro "clar_sum_keys" : tactic => `(tactic| (
+  simp -implicitDefEqProofs only [Shape.each, Shape.expand, Shape.fields]
+  intros
+  simp_all -implicitDefEqProofs [-reduceCtorEq, ctorEq, clar_auto, takes, Shape.holds, Shape.holdsFields, Shape.expand, Shape.fields]))
+
+/-- With the entry there. -/
+partial def Auto.there (e : Lean.Expr) : Lean.Expr := e.replace fun e =>
+  if e.isAppOfArity ``ite 5 && (e.getArg! 1).isAppOfArity ``Eq 3 && ((e.getArg! 1).getArg! 1).isAppOf ``State.hasMap then some (there (e.getArg! 3)) else none
+
+open Lean Meta Elab Command in
+/-- `clarity_sum S := world "SP….name" "f"` defines `S s`, the sum of what `f` returns over all its arguments, as a sum over a map, and proves `S.adds`: that is so.
+`f` may only look at one entry of one map, whose key holds all its arguments. `S.finite s` says that this map has finitely many entries. -/
+elab "clarity_sum " x:ident " := " w:ident id:str f:str : command => liftTermElabM do
+  let w ← realizeGlobalConstNoOverloadWithInfo w
+  let p ← match Parse.contractId id.getString with | .ok p => pure p | .error e => throwErrorAt id e
+  let some (_, fd) ← fnOf (mkConst w) p f.getString | throwErrorAt f "no such function"
+  let some world ← worldOf (mkConst w) | throwErrorAt f "no such world"
+  let name := (← getCurrNamespace) ++ x.getId
+  let add (n : Name) (type value : Lean.Expr) := do
+    addDecl <| .defnDecl { name := n, levelParams := [], type, value, hints := .abbrev, safety := .safe }
+    setReducibleAttribute n
+    enableRealizationsForConst n
+  let state := mkConst ``State; let value := mkConst ``Value; let nat := mkConst ``Nat
+  -- run it for unknown arguments
+  withLocalDeclD `s state fun s => withLocalDeclD `typed (mkApp2 (mkConst ``World.Typed) (mkConst w) s) fun _ => do
+    withLocalDeclD `Q (← mkArrow nat (← mkArrow state (mkSort .zero))) fun q => do
+    let kind (t : Shape) : Name × Option Name × Name := match t with
+      | .uint => (``Nat, some ``Value.uint, ``Value.nat) | .int => (``Int, some ``Value.int, ``Value.num) | .bool => (``Bool, some ``Value.bool, ``Value.flag)
+      | .principal => (``Principal, some ``Value.principal, ``Value.who) | _ => (``Value, none, ``id)
+    withLocalDeclsDND (fd.types.toArray.map fun t => (`a, mkConst (kind t).1)) fun vars => do
+      let args := (vars.zip fd.types.toArray).map fun (v, t) => match (kind t).2.1 with | some c => .app (mkConst c) v | none => mkApp2 (mkConst ``Shape.expand) (toExpr t) v
+      let ctx := mkApp3 (mkConst ``Ctx.mk) (toExpr p) (toExpr p) (toExpr p)
+      let run := mkAppN (mkConst ``callN) #[mkConst w, mkNatLit 13, mkConst ``false, ctx, toExpr p, toExpr f.getString, ← mkListLit value args.toList, s]
+      let goal ← mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``Out.Counts) q run)
+      let ref ← IO.mkRef run
+      discard <| Tactic.run goal.mvarId! do
+        let (n, _) ← Auto.counts (← Tactic.getMainGoal)
+        ref.set (← instantiateMVars n)
+      let n := (← ref.get).replace fun | .mdata _ e => some e | _ => none
+      -- the one entry that it looks at
+      let found ← IO.mkRef (#[] : Array (Lean.Expr × Lean.Expr × Lean.Expr))
+      n.forEach fun e => do if e.isAppOfArity ``State.hasMap 4 || e.isAppOfArity ``State.mapOf 4 then
+        let at_ := (e.getArg! 1, e.getArg! 2, e.getArg! 3)
+        unless (← found.get).contains at_ do found.modify (·.push at_)
+      let #[(c, m, key)] ← found.get | throwErrorAt f "{f.getString} has to look at one entry of one map"
+      let (some c', some m') := (principal? (← whnfR c), string? m) | throwErrorAt f "no such map"
+      let some (t, u) := world.mapType c' m' | throwErrorAt f "no such map"
+      let args ← args.mapM fun a => do match a.getAppFnArgs with
+        | (``Shape.expand, _) => let b ← whnf a; if (← isConstructorApp b) then pure b else pure a
+        | _ => pure a
+      let g ← withLocalDeclD `k value fun k => withLocalDeclD `v value fun v => do
+        let backs ← args.mapM fun a => do
+          let some e ← Auto.path? a key k | throwErrorAt f "the key has to hold every argument"
+          return e
+        let parts := (backs.zip fd.types.toArray).map fun (b, t) => if (kind t).2.1.isSome then .app (mkConst (kind t).2.2) b else b
+        let n := Auto.there n
+        let n := n.replace fun e => if e.isAppOfArity ``State.mapOf 4 then some v else none
+        let n := n.replaceFVars vars parts
+        let mut n := n
+        for c in (← Auto.fixed args key k).reverse do n ← mkAppOptM ``ite #[some nat, some c, none, some n, some (mkNatLit 0)]
+        return (← mkLambdaFVars #[k, v] n, ← mkLambdaFVars #[k] (← mkListLit value backs.toList))
+      let (g, back) := g
+      let keyOf ← withLocalDeclD `args (← mkAppM ``List #[value]) fun l => do
+        let parts ← ((List.range vars.size).zip fd.types).toArray.mapM fun (i, t) => do
+          let a := mkApp4 (mkConst ``List.getD [.zero]) value l (mkNatLit i) (mkConst ``Value.none)
+          pure (if (kind t).2.1.isSome then .app (mkConst (kind t).2.2) a else a)
+        mkLambdaFVars #[l] (key.replaceFVars vars parts)
+      if g.hasFVar || keyOf.hasFVar then throwErrorAt f "{f.getString} depends on more than the entry"
+      let sum := mkAppN (mkConst ``State.sumOf) #[s, toExpr c', toExpr m', g]
+      let fin := mkAppN (mkConst ``State.Finite) #[s, toExpr c', toExpr m']
+      add name (← mkArrow state nat) (← mkLambdaFVars #[s] sum)
+      add (name ++ `finite) (← mkArrow state (mkSort .zero)) (← mkLambdaFVars #[s] fin)
+      -- and the proof that the two are the same
+      let stx ← `(by
+        intro s h fin
+        exact SumOf.of $(← Term.exprToSyntax keyOf) $(← Term.exprToSyntax back) (t := $(← Term.exprToSyntax (toExpr t))) (u := $(← Term.exprToSyntax (toExpr u))) rfl (by clar_sum_run) (by clar_sum_keys) h fin)
+      let type ← mkForallFVars #[s] (← mkArrow (mkApp2 (mkConst ``World.Typed) (mkConst w) s) (← mkArrow (.app (mkConst (name ++ `finite)) s)
+        (mkAppN (mkConst ``SumOf) #[mkConst w, toExpr p, toExpr f.getString, toExpr fd.types, s, .app (mkConst name) s])))
+      let pf ← Term.elabTermEnsuringType stx type
+      Term.synthesizeSyntheticMVarsNoPostponing
+      let pf ← instantiateMVars pf
+      if pf.hasExprMVar || pf.hasSorry then throwErrorAt f "not shown that {f.getString} adds up to a sum over a map"
+      addDecl <| .thmDecl { name := name ++ `adds, levelParams := [], type, value := pf }
+
 /-! ## Properties as formulas -/
 
 instance : Nonempty Principal := ⟨.standard 0⟩
@@ -333,10 +523,16 @@ theorem Says.call {W : World} {p : Principal} {f : String} {fd : FnDef} {s : Sta
   revert h; generalize eval _ _ _ _ _ = r
   cases r <;> simp [closeCall, finish] <;> intros <;> simp_all
 
+syntax sumUsed := str str ident
+/-- Which `sum-of-` functions a property uses. -/
+syntax sumsUsed := " with " sumUsed,+
+
 open Lean Meta Elab Command in
 /-- `clarity_formula P := world "SP….name" "invariant-…"` defines `P s`, what the property says of the storage of `s`, and proves `P.says`: if
-that is so, the property holds in `s`. For a private function `test-…`, it is `P sender caller s t`: the test passes if `any-call` turns `s` into `t`. -/
-elab "clarity_formula " x:ident " := " w:ident id:str f:str : command => liftTermElabM do
+that is so, the property holds in `s`. With `with "SP….name" "sum-of-f" S`, where `S` is from `clarity_sum`, the function `sum-of-f` of that contract
+returns `S s` in the property, and `P s` also says that `S s` fits into a number.
+That `S` is the sum of `f` is what `S.adds` says; it isn't checked here. For a private function `test-…`, it is `P sender caller s t`: the test passes if `any-call` turns `s` into `t`. -/
+elab "clarity_formula " x:ident " := " w:ident id:str f:str sums:(sumsUsed)? : command => liftTermElabM do
   let w ← realizeGlobalConstNoOverloadWithInfo w
   let p ← match Parse.contractId id.getString with | .ok p => pure p | .error e => throwErrorAt id e
   let some (c, fd) ← fnOf (mkConst w) p f.getString | throwErrorAt f "no such function"
@@ -344,7 +540,7 @@ elab "clarity_formula " x:ident " := " w:ident id:str f:str : command => liftTer
   let state := mkConst ``State
   let typed (s : Lean.Expr) := mkApp2 (mkConst ``World.Typed) (mkConst w) s
   -- `vars` are what the formula is about, and `known` the rest
-  let define (vars known : Array Lean.Expr) (says : Lean.Expr) : Term.TermElabM Unit := do
+  let define (name : Name) (vars known : Array Lean.Expr) (says : Lean.Expr) : Term.TermElabM Unit := do
     withLocalDeclD `Q (← mkArrow (mkSort .zero) (mkSort .zero)) fun q => do
       let goal ← mkFreshExprSyntheticOpaqueMVar (mkApp q says)
       let [left] ← Tactic.run goal.mvarId! (do Tactic.evalTactic (← `(tactic| (unfold $(mkIdent says.getAppFn.constName!); clar_auto_formula; (try simp -implicitDefEqProofs only [flipEq, then_and, and_then, Nat.zero_le, forall_and, imp_and, forall_const, clar_logic]))))) | throwErrorAt x "the property isn't followed"
@@ -363,13 +559,53 @@ elab "clarity_formula " x:ident " := " w:ident id:str f:str : command => liftTer
           let type ← mkForallFVars (known ++ #[holds]) says
           addDecl <| .thmDecl { name := name ++ `says, levelParams := [], type, value }
   withLocalDeclD `o (mkConst ``World) fun o => withLocalDeclD `d (mkConst ``Nat) fun d => withLocalDeclD `s state fun s => withLocalDeclD `h (typed s) fun h => do
-    let W ← mkAppM ``HAppend.hAppend #[mkConst w, o]
     let depth ← mkAppM ``HAdd.hAdd #[d, mkNatLit 12]
-    if fd.kind = .readOnly then define #[s] #[o, s, h, d] (← mkAppM ``Says #[W, toExpr p, c, s, depth]) else
+    if let some sums := sums then
+      unless fd.kind = .readOnly do throwErrorAt f "only a read-only function can use a sum"
+      let named ← sums.raw[1].getSepArgs.mapM fun g => do
+        let c ← match Parse.contractId (g[0].isStrLit?.getD "") with | .ok c => pure c | .error e => throwErrorAt g e
+        let n := g[1].isStrLit?.getD ""
+        unless (← fnOf (mkConst w) c n).isSome do throwErrorAt g "no such function"
+        return (← mkAppM ``Prod.mk #[toExpr c, toExpr n], ← realizeGlobalConstNoOverload g[2])
+      let pair ← mkAppM ``Prod #[← mkAppM ``Prod #[mkConst ``Principal, mkConst ``String], mkConst ``Nat]
+      let says (ns : Array Lean.Expr) := do
+        let l ← (named.zip ns).mapM fun ((f, _), n) => mkAppM ``Prod.mk #[f, n]
+        let W := mkApp2 (mkConst ``World.saying) (mkConst w) (← mkListLit pair l.toList)
+        mkAppM ``Says #[← mkAppM ``HAppend.hAppend #[W, o], toExpr p, c, s, depth]
+      -- first for any numbers, then for the sums
+      let for_ := name ++ `for
+      withLocalDeclsDND (named.map fun _ => (`n, mkConst ``Nat)) fun ns => do define for_ (ns.push s) (ns ++ #[o, s, h, d]) (← says ns)
+      let totals := named.map fun (_, n) => mkApp (mkConst n) s
+      let fits ← totals.mapM fun n => mkAppM ``LE.le #[n, mkConst ``maxUint]
+      let whole := fits.foldr mkAnd (mkAppN (mkConst for_) (totals.push s))
+      -- written out, since the tactics look for the sums
+      let unfolds := named.map (·.2) |>.push for_
+      let plain ← Meta.transform whole (pre := fun e => do
+        let .const n _ := e.getAppFn | return .continue
+        unless unfolds.contains n do return .continue
+        let some e ← unfoldDefinition? e | return .continue
+        return .visit e.headBeta)
+      let plain := plain.replace fun | .mdata _ e => some e | _ => none
+      addDecl <| .defnDecl { name, levelParams := [], type := ← mkArrow state (mkSort .zero), value := ← mkLambdaFVars #[s] plain, hints := .abbrev, safety := .safe }
+      enableRealizationsForConst name
+      withLocalDeclD `holds (mkApp (mkConst name) s) fun holds => do
+        let mut pf := holds
+        let mut out := #[]
+        let mut rest := whole
+        for _ in fits do
+          let some (a, b) := rest.and? | throwError "fits"
+          out := out.push (mkApp3 (mkConst ``And.left) a b pf); pf := mkApp3 (mkConst ``And.right) a b pf; rest := b
+        let said := mkAppN (mkConst (for_ ++ `says)) (totals ++ #[o, s, h, d, pf])
+        let (type, value) := (fits.zip out).foldr (init := (← says totals, said)) fun (a, pa) (b, pb) => (mkAnd a b, mkApp4 (mkConst ``And.intro) a b pa pb)
+        let vars := #[o, s, h, d, holds]
+        addDecl <| .thmDecl { name := name ++ `says, levelParams := [], type := ← mkForallFVars vars type, value := ← mkLambdaFVars vars value }
+      return
+    let W ← mkAppM ``HAppend.hAppend #[mkConst w, o]
+    if fd.kind = .readOnly then define name #[s] #[o, s, h, d] (← mkAppM ``Says #[W, toExpr p, c, s, depth]) else
     unless fd.kind = .priv do throwErrorAt f "a property is a read-only function, and a test is a private one"
     withLocalDeclD `sender (mkConst ``Principal) fun sender => withLocalDeclD `caller (mkConst ``Principal) fun caller =>
       withLocalDeclD `t state fun t => withLocalDeclD `h' (typed t) fun h' => do
-        define #[sender, caller, s, t] #[o, sender, caller, s, t, h, h', d] (← mkAppM ``Relates #[W, mkApp (mkConst ``World.ids) (mkConst w), toExpr p, c, sender, caller, s, t, depth])
+        define name #[sender, caller, s, t] #[o, sender, caller, s, t, h, h', d] (← mkAppM ``Relates #[W, mkApp (mkConst ``World.ids) (mkConst w), toExpr p, c, sender, caller, s, t, depth])
 
 /-! ## Running a function -/
 
@@ -631,11 +867,50 @@ elab "clar_at_hand" : tactic => liftMetaTactic fun g => g.withContext do
 macro "clar_close" : tactic => `(tactic| (have most := max_eq; first | decide +kernel | grind | (open Clarity.Products in grind) |
   ((repeat' apply And.intro) <;> (intros; clar_at_hand; first | decide +kernel | grind +splitImp | (open Clarity.Products in grind +splitImp)))))
 
+open Lean Meta Elab Tactic in
+/-- What is known of the sums at hand: no entry that the goal is about is more than the sum, and no two are together. -/
+elab "clar_sums" : tactic => liftMetaTactic fun g => g.withContext do
+  let found ← IO.mkRef (#[] : Array Lean.Expr)
+  let look (e : Lean.Expr) : MetaM Unit := do (← instantiateMVars e).forEach fun e => do
+    if !e.hasLooseBVars && (e.isAppOfArity ``State.sumOf 4 || e.isAppOfArity ``State.hasMap 4 || e.isAppOfArity ``State.mapOf 4) then
+      unless (← found.get).contains e do found.modify (·.push e)
+  look (← g.getType)
+  let mut finite := #[]
+  for d in ← getLCtx do unless d.isImplementationDetail do
+    look d.type
+    let t := (← instantiateMVars d.type).consumeMData
+    if t.isAppOfArity ``State.Finite 3 then finite := finite.push (t, d.toExpr)
+  let all ← found.get
+  let mut g := g
+  let mut n := 0
+  for e in all do if e.isAppOfArity ``State.sumOf 4 then
+    let #[s, c, m, f] := e.getAppArgs | continue
+    let some (_, fin) := finite.find? (·.1 == mkApp3 (mkConst ``State.Finite) s c m) | continue
+    let keys := (all.filterMap fun e => if !e.isAppOf ``State.sumOf && e.getAppArgs.extract 0 3 == #[s, c, m] then some (e.getArg! 3) else none).foldl (fun l k => if l.contains k then l else l.push k) #[]
+    let keys := keys.extract 0 8
+    let mut facts ← keys.mapM fun k => mkAppM ``State.entry_le #[fin, f, k]
+    for (a, i) in keys.zipIdx do for b in keys.extract 0 i do
+      let apart := mkNot (← mkEq a b)
+      facts := facts.push (← withLocalDeclD `h apart fun h => do mkLambdaFVars #[h] (← mkAppM ``State.entry_two #[fin, f, h]))
+    for pf in facts do
+      let t ← Meta.transform (← inferType pf) (post := fun e => return .done e.headBeta)
+      g ← g.assert (← mkFreshUserName `of_sum) t pf
+      n := n + 1
+  return [(← g.introNP n).2]
+
+open Lean Meta Elab Tactic in
+/-- `clar_close`, also for sums. -/
+elab "clar_end" : tactic => withMainContext do
+  let has (e : Lean.Expr) := (e.find? (·.isConstOf ``State.sumOf)).isSome
+  if has (← instantiateMVars (← getMainTarget)) || (← (← getLCtx).anyM fun d => return !d.isImplementationDetail && has (← instantiateMVars d.type)) then
+    evalTactic (← `(tactic| ((repeat' apply And.intro) <;> (intros; clar_sums; (try simp -implicitDefEqProofs only [clar_auto, ctorEq, Nat.reduceEqDiff, Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq] at *) <;> clar_close))))
+  else evalTactic (← `(tactic| clar_close))
+
 open Lean Elab Tactic in
 /-- `grind`, which says what it was to show. -/
 elab "clar_grind" : tactic => do
   let g ← getMainGoal
-  try evalTactic (← `(tactic| clar_close)) catch _ => throwError "not shown:\n{g}"
+  try evalTactic (← `(tactic| clar_end)) catch _ => throwError "not shown:\n{g}"
 
 section
 open Lean Meta
@@ -716,6 +991,29 @@ elab "clar_types" : tactic => do
   unless out.isEmpty do throwError "not shown to have its declared type:\n{goalsToMessageData out.toList}"
   setGoals []
 
+open Lean Meta Elab Tactic in
+/-- The maps that are known to have finitely many entries, each as a fact of its own. Returns their names. -/
+def finiteFacts (i : Name) (g : MVarId) : MetaM (MVarId × Array Name) := g.withContext do
+  let rec conjs (pf t : Lean.Expr) (fuel : Nat) : MetaM (Array (Lean.Expr × Lean.Expr)) := match fuel with
+  | 0 => pure #[]
+  | fuel + 1 => do
+    let t := (← instantiateMVars t).consumeMData
+    if t.isAppOfArity ``State.Finite 3 then return #[(t, pf)]
+    if let some (a, b) := t.and? then return (← conjs (mkApp3 (mkConst ``And.left) a b pf) a fuel) ++ (← conjs (mkApp3 (mkConst ``And.right) a b pf) b fuel)
+    if t.isAppOfArity i 1 || (t.getAppNumArgs = 1 && t.getAppFn.constName?.any isFinite) then if let some u ← unfoldDefinition? t then return ← conjs pf u.headBeta fuel
+    return #[]
+  let mut facts := #[]
+  for d in ← getLCtx do unless d.isImplementationDetail do
+    for (t, pf) in ← conjs d.toExpr d.type 200 do unless facts.any (·.1 == t) do facts := facts.push (t, pf)
+  let mut g := g
+  let mut names := #[]
+  for (t, pf) in facts do
+    let n := Name.mkSimple s!"finite{names.size}"
+    g := (← (← g.assert n t pf).intro n).2
+    names := names.push n
+  return (g, names)
+where isFinite : Name → Bool | .str _ "finite" => true | _ => false
+
 open Lean Elab Tactic Meta in
 /-- For `I s`, where `I` is made of the formulas `ps`: show each of them. What is known of the same formula often is enough, so that is tried first.
 For a rule `R s t`, which compares two states, `ps` are other definitions that it uses. -/
@@ -736,6 +1034,9 @@ elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,
     unless ← g.isAssigned do throwError "not shown: {iName}"
     setGoals []
     return
+  let (g, finite) ← finiteFacts iName (← getMainGoal)
+  replaceMainGoal [g]
+  let ls := ls.getElems ++ (← finite.mapM fun n => `(Lean.Parser.Tactic.simpLemma| $(mkIdent n):ident))
   let holes ← us.mapM fun _ => `(?_)
   evalTactic (← if us.size = 1 then `(tactic| unfold $i) else `(tactic| (unfold $i; refine ⟨$holes,*⟩)))
   for (g, k) in (← getUnsolvedGoals).zipIdx do
@@ -771,8 +1072,8 @@ elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,
       try assumption))
     let mut done := false
     if us.size > 1 then
-      if ← run own.2 (← `(tactic| ($simps; try clar_close))) then g.assign (← instantiateMVars (mkMVar own.1)); done := true
-    unless done do if ← run all (← `(tactic| ((try simp -implicitDefEqProofs only [$i:ident] at *); $simps; try clar_close))) then done := true
+      if ← run own.2 (← `(tactic| ($simps; try clar_end))) then g.assign (← instantiateMVars (mkMVar own.1)); done := true
+    unless done do if ← run all (← `(tactic| ((try simp -implicitDefEqProofs only [$i:ident] at *); $simps; try clar_end))) then done := true
     unless done do
       let saved ← saveState
       let left ← try Tactic.run all (evalTactic (← `(tactic| ((try simp -implicitDefEqProofs only [$i:ident] at *); $simps)))) |>.run' {} {} catch _ => pure [all]
@@ -783,12 +1084,19 @@ elab "clar_show" i:ident "[" ps:ident,* "]" "[" ls:Lean.Parser.Tactic.simpLemma,
       admitGoal g
   setGoals []
 
+open Lean Elab Tactic Meta in
+@[inherit_doc finiteFacts]
+elab "clar_finite" i:ident : tactic => do
+  let i ← realizeGlobalConstNoOverloadWithInfo i
+  liftMetaTactic fun g => return [(← finiteFacts i g).1]
+
 /-- For `P s`, which follows from what is always so, and from the others. -/
 macro "clar_derived" i:ident p:ident "[" ps:ident,* "]" : tactic => do
   let us ← (ps.getElems.push i).mapM fun p => `(Lean.Parser.Tactic.simpLemma| $p:ident)
   `(tactic| (
     intro s typed balanced holds
     unfold $p
+    clar_finite $i
     try simp -implicitDefEqProofs only [$us,*] at holds
     clar_grind))
 
@@ -821,10 +1129,11 @@ macro "clar_test" i:ident "[" ps:ident,* "]" : tactic => do
     | clar_leaf $i [$ps,*]
     | exact ⟨by clar_types, rfl⟩
     | (exfalso
+       clar_finite $i
        try simp -implicitDefEqProofs only [$us,*] at *
        try simp -implicitDefEqProofs only [clar, clar_state, clar_auto, clar_find, clar_logic, flipEq, runIds, floatIte, false_and, ite_true, ite_false, ctorEq, Nat.reduceEqDiff, String.reduceEq,
          Value.uint.injEq, Value.int.injEq, Value.bool.injEq, Value.principal.injEq] at *
-       try clar_close
+       try clar_end
        done))
 
 /-! ## The other steps -/
@@ -880,13 +1189,13 @@ macro "clar_about" i:ident "[" ps:ident,* "]" : tactic => do
   `(tactic| (
     refine ⟨by decide +kernel, fun s t h hI => ?_⟩
     simp -implicitDefEqProofs only [$us,*] at hI ⊢
-    simp (disch := decide +kernel) only [Same.varOf h, Same.hasMap h, Same.mapOf h, Same.hasNft h, Same.nftOf h, Same.ft h, Same.supply h, h.block.1, h.block.2.1, h.block.2.2.1, h.block.2.2.2.1, h.block.2.2.2.2]
+    simp (disch := decide +kernel) only [Same.varOf h, Same.hasMap h, Same.mapOf h, Same.hasNft h, Same.nftOf h, Same.ft h, Same.supply h, Same.sumOf h, Same.finite h, h.block.1, h.block.2.1, h.block.2.2.1, h.block.2.2.2.1, h.block.2.2.2.2]
     exact hI))
 
 macro "clar_later" i:ident "[" ps:ident,* "]" : tactic => `(tactic| (
   intro s t typed l holds
   have h1 := l.time; have h2 := l.height; have h3 := l.burnHeight; have h4 := l.tenureHeight
-  clar_show $i [$ps,*] [l.parts.1, l.parts.2.1, l.parts.2.2.1, l.parts.2.2.2.1, l.parts.2.2.2.2, l.storage.2.2.1, l.storage.2.2.2.1]))
+  clar_show $i [$ps,*] [l.parts.1, l.parts.2.1, l.parts.2.2.1, l.parts.2.2.2.1, l.parts.2.2.2.2, l.storage.2.2.1, l.storage.2.2.2.1, l.sums.1, l.sums.2]))
 
 open Lean Elab Tactic Meta in
 /-- For `(World.deployAll (w ++ o) d w s).Then I`: the contracts `cs` of `w` are deployed, one after the other. -/
@@ -905,6 +1214,6 @@ elab "clar_deployed" i:ident "[" ps:ident,* "]" w:ident : tactic => do
     have blank_ft := fun c n k (hc : c ∈ World.ids $w) => Blank.ft_ (n := n) blank hc k
     have blank_supply := fun c n (hc : c ∈ World.ids $w) => Blank.supply_ (n := n) blank hc
     clar_keep_with [blank_map, blank_nft, blank_ft, blank_supply]
-    all_goals clar_show $i [$ps,*] [Blank.hasMap blank, Blank.hasNft blank, Blank.ft_ blank, Blank.supply_ blank, Blank.map_ blank, Blank.nft_ blank, State.varOf])))
+    all_goals clar_show $i [$ps,*] [Blank.hasMap blank, Blank.hasNft blank, Blank.ft_ blank, Blank.supply_ blank, Blank.map_ blank, Blank.nft_ blank, State.varOf, Blank.finite blank, Blank.sumOf blank])))
 
 end Clarity

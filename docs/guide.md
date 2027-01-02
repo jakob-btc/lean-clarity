@@ -71,7 +71,7 @@ the declared types aborts, and so does storing such a value. Use `world.Typed s`
 | Show who a function works for | `contractCall_only (by decide +kernel)`, in [`Clarity/Guards.lean`](../Clarity/Guards.lean). [More below](#show-who-a-function-works-for) |
 | Say that a token is a correct standard token (SIP-010), and use that | `Sip010` and `Sip010.transferred`, in [`Clarity/Token.lean`](../Clarity/Token.lean). [More below](#use-a-standard-token) |
 | Use what holds for every contract, or prove such a fact | `Balanced`, `callN_keeps`, in [`Clarity/Invariant.lean`](../Clarity/Invariant.lean) |
-| Reason about the sum of a map's entries | `SumAtMost` in [`Clarity/Total.lean`](../Clarity/Total.lean) |
+| Reason about the sum of a map's entries | `SumIs`, or `SumAtMost` for a bound, in [`Clarity/Total.lean`](../Clarity/Total.lean). [More below](#say-what-a-map-adds-up-to) |
 | Bound what an `as-contract?` block can take from its contract, whatever it calls | `asContract_caps`, in [`Clarity/Allowances.lean`](../Clarity/Allowances.lean) |
 | Fail the build on a gap in a proof | `check_axioms theorem`, or `lake build --wfail` for all of them |
 | Find out why a goal turned into `False` | `set_option trace.clarity.stuck true` |
@@ -103,6 +103,31 @@ theorem bank_changes … : (callN world d true ctx bank f args s).Keeps
 **Extend one fact to every caller.** `staysWithin` combines both ways of proving. You prove one fact about the few functions that
 matter, and the source check extends it to whatever calls them. In [`Examples/Split.lean`](../Examples/Split.lean) that fact is that `transfer` never lowers the bank's coins
 unless the bank calls it. One more line shows the same for a contract that makes several transfers, without running it.
+
+## Say what a map adds up to
+
+Clarity can't go through a map, so a contract keeps a total beside it. `SumIs f n` says that the amounts `f key` add up to exactly `n`. The bank
+example states it for its users, as a part of being solvent:
+
+```lean
+structure Solvent (s : State) : Prop where
+  sum : SumIs (owed s) (total s)
+  …
+```
+
+`SumIs.set` carries this through a write to one entry, `SumIs.one` and `SumIs.two` bound the amounts of one user and of two, and `SumIs.zero` starts it for an
+empty map. Use `SumAtMost` if the total may be more.
+
+For a function that reads one entry, two commands do this for you:
+
+```lean
+clarity_sum Owed := world "SP….bank" "get-balance"
+clarity_formula Covered := world "SP….bank" "invariant-covered" with "SP….bank" "sum-of-get-balance" Owed
+```
+
+`Owed s` is then the sum of what `get-balance` returns over all users, and `Owed.adds` proves it. In the property, `sum-of-get-balance` returns
+that sum. `Owed.finite s` says that the map has finitely many entries. It does on any chain, but a proof needs to know it, so make it a part of your
+invariant. The simp set `clar_state` knows what a write does to both. See [`Clarity/Sums.lean`](../Clarity/Sums.lean).
 
 ## Show who a function works for
 
@@ -534,8 +559,7 @@ for one entry
 - doesn't write, or use another sum.
 
 Otherwise the answer is "don't know", and says why. If a sum is larger than any number in Clarity, asking for it aborts, so the property is broken.
-Only `invariant-` properties can use sums. Everywhere else, such as in Rendezvous, `sum-of-claim-of` is just `u0`. Lean doesn't check these
-properties yet.
+Only `invariant-` properties can use sums. Everywhere else, such as in Rendezvous, `sum-of-claim-of` is just `u0`.
 
 ### Have Lean check the answer
 
@@ -554,13 +578,16 @@ theorem for each property: in every state that the chain can get to from the dep
 the property returns `true`. Here, the contracts are deployed one after the other, in the order of the list `world`, with nothing in between.
 So it doesn't cover a token that was in use before your contract was deployed. For that, there is only what `clarity prove` says, or a proof with
 [`Joins`](#contracts-that-join-others-already-on-the-chain).
+If a property uses a [sum](#sums-over-a-map), its theorem says that there is a number `n` which is exactly that sum, that `n` fits into a Clarity
+number, and that the property returns `true` if `(sum-of-claim-of)` returns `n`.
 Next to the proof are the contracts that it is about, together with their properties. The folder must be a new one, or one from an earlier run,
 whose files are replaced.
 
 A property without "Lean confirms it" is proved as before, but Lean couldn't follow. That happens with very large functions, with STX balances, and
 where it matters what has changed in the middle of a call to another contract. One function that Lean can't follow can cost all properties their
 confirmation, and so can one that takes more than 6 GB of memory. If [the model has no answer](model.md#known-differences-from-the-vm) for some
-way through a function, Lean confirms none. Properties about sums aren't written for Lean yet.
+way through a function, Lean confirms none. A [sum](#sums-over-a-map) is only confirmed if its function looks at one entry of one map, and if the sum
+always fits into a Clarity number.
 
 For a [property about calls](#properties-about-calls), the theorem says that the test passes in each of these states: it returns no error, and its
 own code doesn't abort, for all arguments, whoever runs it from outside the project. If it uses `any-call`, that is so for any one call of the

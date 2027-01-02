@@ -45,7 +45,7 @@ for name, least in (("answers", {"proved": 56, "broken": 82}), ("all", {})):
     if name == "answers":
         lean = [a for a in answers if a.get("lean")]
         print(f"Lean confirms {len(lean)} of {sum(a['answer'] == 'proved' for a in answers)}")
-        if len(lean) < 44 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
+        if len(lean) < 52 or any(a["answer"] != "proved" or "-false-" in a["property"] for a in lean): print("  WRONG: too few, or one that isn't so"); bad = 1
     count = {a: sum(v == a for v in said.values()) for a in ("proved", "proved-unless", "broken", "unknown")}
     print(f"clarity prove: {len(said)} properties, {count['proved']} proved, {count['proved-unless']} unless a number is too large, {count['broken']} broken, {count['unknown']} unknown; {len(wrong)} wrong")
     for p in wrong: print(f"  WRONG {p}: {said[p]}")
